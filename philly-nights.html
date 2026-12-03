@@ -85,12 +85,14 @@ button,input,select{font:inherit;color:inherit}
 @keyframes pop{from{transform:scale(1.6);opacity:0}to{transform:none;opacity:1}}
 .fade{position:absolute;inset:0;z-index:50;background:#000;opacity:0;pointer-events:none;transition:opacity .3s}
 .fade.on{opacity:1}
-.donuts{position:absolute;z-index:27;right:max(16px,env(safe-area-inset-right,0px));top:250px;width:264px;display:none;flex-direction:column;background:#0c090c;border:1px solid #f4cf3a;border-radius:4px;overflow:hidden;box-shadow:0 10px 30px rgba(0,0,0,.6)}
+.donuts{position:absolute;z-index:27;right:max(16px,env(safe-area-inset-right,0px));top:250px;width:340px;display:none;flex-direction:column;background:#0c090c;border:1px solid #f4cf3a;border-radius:4px;overflow:hidden;box-shadow:0 10px 30px rgba(0,0,0,.6)}
 .donuts[data-on]{display:flex}
 .dn-bar{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 8px;font:700 11px var(--f-hud);letter-spacing:.12em;color:#f4cf3a}
-.dn-bar a{color:#f6ead2;font-weight:600;letter-spacing:.04em}
+.dn-bar em{color:#f6ead2;font-style:normal;font-weight:600;letter-spacing:.04em}
+.donuts iframe{width:100%;height:120px;border:0;display:block}
+.phone .donuts iframe{height:42px}
 .dn-bar button{background:none;border:0;color:#f6ead2;font-size:15px;cursor:pointer;padding:2px 6px}
-.phone .donuts{width:190px;top:auto;bottom:150px}
+.phone .donuts{width:250px;top:auto;bottom:150px}
 .donut-offer{position:absolute;left:50%;top:22%;transform:translateX(-50%);z-index:26;display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;padding:10px 14px;border-radius:12px;background:rgba(12,9,12,.92);border:2px solid #f4cf3a;color:#f6ead2;font:600 14px Archivo,Arial,sans-serif;max-width:calc(100% - 32px)}
 .donut-offer b{color:#f4cf3a}
 .hideout{position:absolute;inset:0;z-index:24;display:flex;align-items:center;justify-content:center;padding:20px;background:radial-gradient(ellipse at center,rgba(6,8,14,.55),rgba(6,8,14,.86))}
@@ -825,7 +827,7 @@ button,input,select{font:inherit;color:inherit}
       <div class="board-list" id="boardList"></div>
     </div>
   </section>
-  <div class="donut-offer" id="donutOffer" hidden role="dialog" aria-label="Play Donuts"><span>Dilla brought <b>Donuts</b>. Put it on?</span><button class="btn" id="donutYes">Play it on YouTube (O)</button><button class="btn" id="donutNo">Not now</button></div>
+  <div class="donut-offer" id="donutOffer" hidden role="dialog" aria-label="Play Donuts"><span>Dilla brought <b>Donuts</b>. Put it on?</span><button class="btn" id="donutYes">Put it in (O)</button><button class="btn" id="donutNo">Not now</button></div>
   <div class="donuts" id="donuts"></div>
   <section class="shelf" id="shelf" hidden role="dialog" aria-label="The tape shelf">
     <div class="shelf-in">
@@ -922,15 +924,26 @@ const CRATE = { files: [] };
 const PHONE = matchMedia('(pointer: coarse)').matches || /iPhone|iPad|Android/i.test(navigator.userAgent);
 if (PHONE) document.documentElement.classList.add('phone');
 class RemoteFile {
-  constructor(name, key, dur) { this.name = name; this.key = key; this.dur = dur || null; this.remote = true; }
+  constructor(name, key, dur, kb) { this.name = name; this.key = key; this.dur = dur || null; this.kb = kb || 3000; this.remote = true; this.have = false; }
+  // fetch it into the browser's cache without keeping it in memory: the background loader uses this
+  async warm() {
+    if (this.have) return true; if (this._w) return this._w;
+    this._w = (async () => {
+      const store = await caches.open('nbhd-crate-1'); if (await store.match(this.url)) return (this.have = true);
+      const r = await fetch(this.url); if (!r.ok) throw new Error('Dropbox said ' + r.status);
+      await store.put(this.url, r); return (this.have = true);
+    })();
+    try { return await this._w; } finally { this._w = null; }
+  }
   get url() { return `https://dl.dropboxusercontent.com/scl/fo/${CRATE.folder}/${this.key}/${encodeURIComponent(this.name)}?rlkey=${CRATE.rlkey}`; }
   async arrayBuffer() {
     if (this._p) return (await this._p).slice(0);
+    if (this._w) { try { await this._w; } catch (e) {} }
     const get = async () => {
-      let store = null; try { store = await caches.open('nbhd-crate-1'); const hit = await store.match(this.url); if (hit) return hit.arrayBuffer(); } catch (e) { store = null; }
+      let store = null; try { store = await caches.open('nbhd-crate-1'); const hit = await store.match(this.url); if (hit) { this.have = true; return hit.arrayBuffer(); } } catch (e) { store = null; }
       let r, err; for (let k = 0; k < 3 && !(r && r.ok); k++) { try { r = await fetch(this.url); } catch (e) { err = e; r = null; await new Promise(f => setTimeout(f, 500 * (k + 1))); } }
       if (!r || !r.ok) throw err || new Error('Dropbox said ' + (r && r.status));
-      if (store) { try { store.put(this.url, r.clone()); } catch (e) {} }
+      if (store) { try { store.put(this.url, r.clone()).then(() => { this.have = true; }, () => {}); } catch (e) {} }
       return r.arrayBuffer();
     };
     this._p = get(); NET.n++; netNote();
@@ -939,7 +952,37 @@ class RemoteFile {
 }
 const NET = { n: 0, fail: 0 };
 function netNote() { const c = document.getElementById('netNote'); if (!c) return; c.hidden = !NET.n; if (NET.n) c.textContent = NET.n > 1 ? `Pulling ${NET.n} tapes from the crate…` : 'Pulling a tape from the crate…'; }
-function loadRemoteCrate() { if (typeof CRATE === 'undefined' || !CRATE.files.length) return false; ingest(CRATE.files.map(([n, k, d]) => ({ file: new RemoteFile(n, k, d), path: n })), true); return true; }
+function loadRemoteCrate() { if (typeof CRATE === 'undefined' || !CRATE.files.length) return false; ingest(CRATE.files.map(([n, k, d, kb]) => ({ file: new RemoteFile(n, k, d, kb), path: n })), true); setTimeout(preloadCrate, 2500); return true; }
+/* ---- the crate loads itself in the background from the moment the game opens, so a loop is already on this device by the time you reach for it ---- */
+// A few files at a time, in the order you are likely to want them, and it stands aside whenever you ask for one yourself. A phone stops at a few hundred megabytes; a computer takes the lot.
+const PRE = { q: [], n: 0, total: 0, kb: 0, cap: (PHONE ? 420 : 4000) * 1024, run: 0, off: false };
+function preOrder(firstHouse) {
+  const hs = ['poyser', 'quest', 'pino', 'booth'], lists = hs.map(h => LIB.byHouse[h].filter(s => s.file.remote && !s.file.have)), out = [];
+  // the short loops of every song first (they are what the first tape is usually made of), then the long sections
+  for (const long of [false, true]) for (let i = 0; i < 400; i++) { let any = false; for (const l of lists) { const part = l.filter(s => !!s.sec === long); if (part[i]) { out.push(part[i]); any = true; } } if (!any) break; }
+  return firstHouse ? [...out.filter(s => s.house === firstHouse), ...out.filter(s => s.house !== firstHouse)] : out;
+}
+function preNote() {
+  const c = document.getElementById('crateLoad'); if (!c) return;
+  c.textContent = PRE.off ? '' : PRE.n >= PRE.total ? `All ${PRE.total} loops are on this device. Nothing left to wait for.` : `Bringing the crate over in the background: ${PRE.n} of ${PRE.total} loops ready${PRE.kb >= PRE.cap ? ' (that is the limit for a phone; the rest stream as you pick them)' : ''}.`;
+}
+async function preloadCrate(firstHouse) {
+  if (PRE.off || !LIB.all.length || !LIB.all[0].file.remote) return;
+  if (!('caches' in window)) { PRE.off = true; return; }
+  PRE.total = LIB.all.length - LIB.radio.length; PRE.q = preOrder(firstHouse); PRE.n = PRE.total - PRE.q.length; preNote();
+  const mine = ++PRE.run, worker = async () => {
+    while (PRE.run === mine && PRE.q.length && PRE.kb < PRE.cap) {
+      if (NET.n > 0 || document.hidden) { await new Promise(r => setTimeout(r, 200)); continue; } // you asked for something: get out of the way
+      const s = PRE.q.shift(); if (s.file.have) continue;
+      try { const was = s.file._w; await s.file.warm(); if (!was) { PRE.kb += s.file.kb; } PRE.n++; if (PRE.n % 4 === 0 || !PRE.q.length) preNote(); if (mode === 'house' && PRE.n % 6 === 0 && !preview) renderCrate(); }
+      catch (e) { await new Promise(r => setTimeout(r, 1500)); }
+    }
+    preNote();
+  };
+  // files already here from an earlier visit do not count against the limit: check those first, quickly
+  try { const store = await caches.open('nbhd-crate-1'), keys = new Set((await store.keys()).map(r => r.url)); for (const s of PRE.q) if (keys.has(s.file.url)) s.file.have = true; PRE.q = PRE.q.filter(s => !s.file.have); PRE.n = PRE.total - PRE.q.length; preNote(); } catch (e) {}
+  for (let i = 0; i < (PHONE ? 3 : 5); i++) worker();
+}
 
 function parseName(name, path) {
   const base = name.replace(/\.(wav|aiff?|mp3|flac|ogg|m4a)$/i, '');
@@ -1563,7 +1606,7 @@ const lockPref = { pino: true, booth: true, poyser: false };
 function enterHouse(id) {
   initAudio(); ac.resume();
   if (STUDIOS[id]) return enterStudio(id);
-  mode = 'house'; curHouse = id; stopRadio(); engine(false); followSel = null;
+  mode = 'house'; curHouse = id; stopRadio(); engine(false); followSel = null; if (SQ) preloadCrate(id);
   const H = HOUSES[id], r = $('#house');
   r.dataset.house = id; r.style.setProperty('--h', H.color);
   $('#hName').textContent = H.name;
@@ -1594,7 +1637,7 @@ async function scanCrate() {
   try { await analyze(ref.s); } catch (e) { return; }
   let list = LIB.byHouse[h].filter(s => !HARM.has(s.id));
   // from the shared crate every listen is a download: rank the reference song's own takes first, then stop at a sensible number
-  if (list.some(s => s.file.remote)) list = list.sort((a, b) => (b.song === ref.s.song) - (a.song === ref.s.song) || (b.root === ref.s.root) - (a.root === ref.s.root)).slice(0, PHONE ? 8 : 30);
+  if (list.some(s => s.file.remote)) list = list.filter(s => s.file.have).sort((a, b) => (b.song === ref.s.song) - (a.song === ref.s.song) || (b.root === ref.s.root) - (a.root === ref.s.root)).slice(0, PHONE ? 8 : 30);
   let n = 0;
   for (const s of list) {
     if (tok !== scanTok || curHouse !== h) return;
@@ -3182,15 +3225,15 @@ function updateCar(dt) {
   let acc = 0; const braking = dn && vF > 1;
   if (up) { const pw = ridePower(); acc = pw.acc * (1 - Math.max(0, vF) / pw.top); } else if (dn) acc = vF > 1 ? -46 : -14;
   car.vx += fx * acc * dt; car.vz += fz * acc * dt;
-  const latx = car.vx - fx * vF, latz = car.vz - fz * vF, grip = hb ? 1.6 : RIDE.grip * 1.7, k = Math.min(1, grip * dt);
+  const latx = car.vx - fx * vF, latz = car.vz - fz * vF, grip = hb ? 1.4 : RIDE.grip * 1.35, k = Math.min(1, grip * dt);
   car.vx -= latx * k; car.vz -= latz * k;
   const drag = .22 + (!up && !dn ? .5 : 0) + (hb ? .9 : 0);
   car.vx *= 1 - drag * dt; car.vz *= 1 - drag * dt;
   const sp = Math.hypot(car.vx, car.vz);
   // the faster the car is going, the less lock the wheel gives: it turns at about the same calm rate at any speed, and only the handbrake swings it round
-  const yawMax = (hb ? 1.7 : 1.3) / (1 + sp / 60), target = ((lf ? 1 : 0) - (rt ? 1 : 0)) * Math.min(.6, Math.atan(yawMax * 2.9 / Math.max(sp, 3)));
+  const yawMax = (hb ? 2.1 : 1.75) / (1 + sp / 60), target = ((lf ? 1 : 0) - (rt ? 1 : 0)) * Math.min(.6, Math.atan(yawMax * 2.9 / Math.max(sp, 3)));
   // the keys are all-or-nothing, so the wheel is eased twice: the hands wind lock on and off, then the front wheels follow the hands. No kink in the turn at either end.
-  car.hands = (car.hands || 0) + (target - (car.hands || 0)) * (1 - Math.exp(-dt * (target ? 5.5 : 9)));
+  car.hands = (car.hands || 0) + (target - (car.hands || 0)) * (1 - Math.exp(-dt * (target ? 5.2 : 7.7)));
   car.steer += (car.hands - car.steer) * (1 - Math.exp(-dt * 10));
   const vF2 = car.vx * fx + car.vz * fz;
   car.h += vF2 * Math.tan(car.steer) / 2.9 * dt * (hb ? 1.5 : 1) * RIDE.steer + car.w * dt; car.w *= Math.pow(.05, dt);
@@ -3482,7 +3525,7 @@ function updateCop(c, dt) {
   if (Math.abs(diff) > 1.3) thr *= .5;
   if (c.rev > 0) { c.rev -= dt; thr = -1; st = -st; }
   else { if (thr > 0 && sp0 < 1.5) c.stuck += dt; else c.stuck = 0; if (c.stuck > 1) { c.rev = .9; c.stuck = 0; } }
-  const r = driveV(c, thr, st, hb, chasing ? (W.stars >= 4 ? 31 : 27) : 13, dt);
+  const r = driveV(c, thr, st, hb, chasing ? (W.stars >= 4 ? 34 : 29.5) : 14, dt);
   collideBlocksV(c, 1.9); poseCar(c, r.vF, dt);
   if (chasing && r.lat > 6 && Math.random() < .4) { const [qx, qz] = wheelPts(c)[0]; puff(qx, .35, qz, '#cfcfcf', 1.4, .9, .8); }
   return r;
@@ -3521,8 +3564,8 @@ function solveCollisions() {
     if (vrel < 0) {
       const jj = -(1.35) * vrel / sum;
       // a knock turns the other car round; yours mostly keeps its line
-      if (!a.kin) { a.o.vx -= jj * ia * nx; a.o.vz -= jj * ia * nz; a.o.w = (a.o.w || 0) + rand(-1, 1) * jj * ia * (a.kind === 'player' ? .03 : .14); }
-      if (!b.kin) { b.o.vx += jj * ib * nx; b.o.vz += jj * ib * nz; b.o.w = (b.o.w || 0) + rand(-1, 1) * jj * ib * (b.kind === 'player' ? .03 : .14); }
+      if (!a.kin) { a.o.vx -= jj * ia * nx; a.o.vz -= jj * ia * nz; a.o.w = (a.o.w || 0) + rand(-1, 1) * jj * ia * (a.kind === 'player' ? .08 : .14); }
+      if (!b.kin) { b.o.vx += jj * ib * nx; b.o.vz += jj * ib * nz; b.o.w = (b.o.w || 0) + rand(-1, 1) * jj * ib * (b.kind === 'player' ? .08 : .14); }
     }
     if (impact > 4) {
       const cx = a.o.x + nx * a.r, cz = a.o.z + nz * a.r;
@@ -3605,7 +3648,7 @@ function updateAction(dt, t) {
   } else {
     // a patrol car that watches you speed or drift past it starts a chase
     W.crimeT -= dt;
-    if (W.crimeT <= 0 && !foot.on && nearest && nd < 10 && (sp > 36 || (car.lat || 0) > 14)) { W.crimeT = 10; addWanted(1, sp > 36 ? 'SPEEDING' : 'RECKLESS DRIVING'); }
+    if (W.crimeT <= 0 && !foot.on && nearest && nd < 10 && (sp > 42 || (car.lat || 0) > 14)) { W.crimeT = 10; addWanted(1, sp > 42 ? 'SPEEDING' : 'RECKLESS DRIVING'); }
     // retire extra units once things calm down
     for (let i = COPS.length - 1; i >= 3; i--) { const c = COPS[i]; if (Math.hypot(c.x - car.x, c.z - car.z) > 80) { scene.remove(c.m); COPS.splice(i, 1); } }
   }
@@ -3626,7 +3669,7 @@ function updateAction(dt, t) {
   // near misses
   for (const c of [...traffic, ...COPS]) {
     const d = Math.hypot(c.x - car.x, c.z - car.z), rv = Math.hypot((c.vx || 0) - car.vx, (c.vz || 0) - car.vz);
-    if (d > 3.9 && d < 6 && rv > 14 && performance.now() - lastHitT > 800 && (!c.nearT || t - c.nearT > 2.5)) { c.nearT = t; addFunk(100, 'NEAR MISS', '#7fd1ff'); }
+    if (d > 3.9 && d < 6 && rv > 17 && performance.now() - lastHitT > 800 && (!c.nearT || t - c.nearT > 2.5)) { c.nearT = t; addFunk(100, 'NEAR MISS', '#7fd1ff'); }
   }
   // drifting
   const lat = car.lat || 0;
@@ -4435,8 +4478,8 @@ function onRecord() {
 function ridePower() {
   const boost = car.boosting;
   // town speeds in town; the Turnpike is where a car gets to stretch
-  const open = car.z < -300 && car.z > -1500 && car.x < 60 ? .9 : .56;
-  return { acc: RIDE.acc * .74 * (UPG.engine ? 1.2 : 1) * (boost ? 2.1 : 1) * (PWR.turbo > 0 ? 1.25 : 1), top: RIDE.top * open * (UPG.engine ? 1.12 : 1) * (boost ? 1.28 : 1) * (PWR.turbo > 0 ? 1.15 : 1) };
+  const open = car.z < -300 && car.z > -1500 && car.x < 60 ? .95 : .78;
+  return { acc: RIDE.acc * .87 * (UPG.engine ? 1.2 : 1) * (boost ? 2.1 : 1) * (PWR.turbo > 0 ? 1.25 : 1), top: RIDE.top * open * (UPG.engine ? 1.12 : 1) * (boost ? 1.28 : 1) * (PWR.turbo > 0 ? 1.15 : 1) };
 }
 
 /* =================== the garage: Y2K rides in the States, a hire car in London =================== */
@@ -5177,7 +5220,7 @@ function renderCrateCard() {
   if (!LIB.all.length) return;
   c.classList.add('ok');
   const counts = CH_ORDER.map(h => `<span><i style="background:${HOUSES[h].color}"></i>${HOUSES[h].name} <b>${LIB.byHouse[h].length}</b></span>`).join('');
-  c.innerHTML = `<b>${LIB.all[0].file.remote ? 'The crate is in.' : 'Crate loaded.'}</b> ${LIB.all.length - LIB.radio.length} loops sorted into four rooms, ${LIB.radio.length} songs on the car radio${LIB.all[0].file.remote ? '. Each one streams from the shared crate the first time you play it' : ''}${LIB.skipped ? `, ${LIB.skipped} files skipped (no BPM in the name)` : ''}.<div class="counts">${counts}</div>`;
+  c.innerHTML = `<b>${LIB.all[0].file.remote ? 'The crate is in.' : 'Crate loaded.'}</b> ${LIB.all.length - LIB.radio.length} loops sorted into four rooms, ${LIB.radio.length} songs on the car radio${LIB.all[0].file.remote ? '. Each one streams from the shared crate the first time you play it' : ''}${LIB.skipped ? `, ${LIB.skipped} files skipped (no BPM in the name)` : ''}.<div class="counts">${counts}</div><div id="crateLoad" style="margin-top:8px"></div>`; preNote();
 }
 $('#loadBtn').onclick = () => $('#dirInput').click();
 $('#dirInput').onchange = e => { const fs = [...e.target.files]; if (fs.length) ingest(fs.map(f => ({ file: f, path: f.webkitRelativePath || f.name }))); else $('#fileInput').click(); };
@@ -5631,7 +5674,7 @@ function renderHideout() {
     b.querySelector('i').style.background = `conic-gradient(from ${i * 47}deg, #d8e6f4, #f6d6ea, #d6f4e2, #f4ecc8, #d8e6f4)`;
     b.onclick = async () => { stopDonuts(); RADIO.on = true; await startRadio(s); renderHideout(); }; box.append(b);
   });
-  if (dillaIn()) { const b = el('button', 'cd'); b.setAttribute('aria-pressed', !!$('#donuts').dataset.on); b.innerHTML = '<i></i><span><b>Donuts</b><small>J Dilla · opens on YouTube</small></span>'; b.querySelector('i').style.background = 'conic-gradient(#f4cf3a, #f6a8c8, #f4cf3a, #f6a8c8, #f4cf3a)'; b.onclick = () => { $('#donuts').dataset.on ? stopDonuts() : playDonuts(); renderHideout(); }; box.prepend(b); const e = box.querySelector('.empty'); if (e) e.remove(); }
+  if (dillaIn()) { const b = el('button', 'cd'); b.setAttribute('aria-pressed', !!$('#donuts').dataset.on); b.innerHTML = '<i></i><span><b>Donuts</b><small>J Dilla · in the CD player on the dash</small></span>'; b.querySelector('i').style.background = 'conic-gradient(#f4cf3a, #f6a8c8, #f4cf3a, #f6a8c8, #f4cf3a)'; b.onclick = () => { $('#donuts').dataset.on ? stopDonuts() : playDonuts(); renderHideout(); }; box.prepend(b); const e = box.querySelector('.empty'); if (e) e.remove(); }
   $('#hdNow').textContent = $('#donuts').dataset.on ? 'Now playing: J Dilla · Donuts' : RADIO.on && RADIO.cur ? 'Now playing: ' + RADIO.cur.song : 'Radio is off.';
   $('#hdRadio').textContent = RADIO.on ? 'Radio off' : 'Radio on';
   $('#hdFix').textContent = car.hp < 100 ? `Patch up the car (${Math.round(car.hp)}%)` : 'Car is in good shape';
@@ -5649,7 +5692,7 @@ $('#hdSwap').onclick = () => { closeHideout(); openGarage(true); };
 
 /* =================== five donuts in a row: Dilla shows up =================== */
 const DON = { ang: 0, n: 0, off: 0, cx: 0, cz: 0, hPrev: null, cd: 0 };
-const DONUTS_URL = 'https://www.youtube.com/watch?v=5nO7IA1DeeI&list=PLgkDOHABadp7mhXiUEHvimCVY3hoVeVt8'; // Stones Throw's own upload of the album, in a playlist of the whole record
+const DONUTS_ALBUM = '3103314719'; // Donuts on Stones Throw's Bandcamp, which allows its player to sit inside another page (YouTube does not, for this record)
 const dillaIn = () => SQ && !!(RIDERBY.gold && RIDERBY.gold.riding);
 function updateDonuts(dt) {
   if (DON.hPrev == null) DON.hPrev = car.h;
@@ -5702,7 +5745,7 @@ function dillaTime(buf, bpm, key) {
   if (DILLA_CACHE.size > 24) DILLA_CACHE.clear();
   DILLA_CACHE.set(key, out); return out;
 }
-// Donuts, streamed from YouTube in a small player
+// Donuts, in a CD player on the dash
 function offerDonuts() {
   if ($('#donuts').dataset.on) return;
   const h = $('#donutOffer'); h.hidden = false; clearTimeout(offerDonuts.t); offerDonuts.t = setTimeout(() => h.hidden = true, 14000);
@@ -5710,23 +5753,21 @@ function offerDonuts() {
 let donutSt = '';
 function donutTrack(title) {
   const t = (title || '').replace(/^J\s*Dilla\s*[-–]\s*/i, '').replace(/\s*[-–]\s*Donuts.*$/i, '').trim();
-  $('#radioSt').textContent = 'DONUTS · J DILLA'; $('#radioNp').textContent = t || 'Dropping the needle…';
+  $('#radioSt').textContent = 'DONUTS · J DILLA'; $('#radioNp').textContent = title || '';
   clearTimeout(radioT); $('#radioBanner').hidden = false; // stays up for as long as the album plays
 }
 function playDonuts() {
-  const box = $('#donuts'); $('#donutOffer').hidden = true;
-  // Stones Throw does not let the album play inside another page, so it opens on YouTube itself: a small window beside the game on a computer, the YouTube app on a phone
-  const w = PHONE ? window.open(DONUTS_URL, '_blank') : window.open(DONUTS_URL, 'donuts', 'popup,width=520,height=360');
-  playDonuts.win = w || playDonuts.win;
+  const box = $('#donuts'); $('#donutOffer').hidden = true; if (box.dataset.on) return;
+  // The whole album, from Stones Throw's own Bandcamp page, in a CD player on the dash. A browser will not let a page start somebody else's player, so the play button on it is yours to press.
   RADIO.on = false; stopRadio(); if (TR.playing) stopTransport();
-  if (!box.dataset.on) donutSt = $('#radioSt').textContent;
-  box.innerHTML = ''; const bar = el('div', 'dn-bar', `<span>DONUTS · J DILLA</span><a href="${DONUTS_URL}" target="${PHONE ? '_blank' : 'donuts'}" rel="noopener">${w ? 'Playing on YouTube' : 'Tap to open on YouTube'}</a>`), x = el('button', null, '&#10005;'); x.setAttribute('aria-label', 'Stop Donuts and bring the radio back'); x.onclick = () => { stopDonuts(); if (mode === 'drive') { startRadio(); setTimeout(showRadio, 300); } }; bar.append(x);
-  box.append(bar); box.dataset.on = '1'; donutTrack('Workinonit');
-  if (!w) toast('Your browser held the window back. Tap “open on YouTube” on the Donuts card.');
+  donutSt = $('#radioSt').textContent;
+  const bar = el('div', 'dn-bar', '<span>DILLA’S CD PLAYER</span><em>press play &#9654;</em>'), x = el('button', null, '&#10005;'); x.setAttribute('aria-label', 'Eject Donuts and bring the radio back'); x.onclick = () => { stopDonuts(); if (mode === 'drive') { startRadio(); setTimeout(showRadio, 300); } }; bar.append(x);
+  const f = document.createElement('iframe'); f.id = 'donutsFrame'; f.title = 'J Dilla, Donuts'; f.allow = 'autoplay'; f.tabIndex = -1;
+  f.src = `https://bandcamp.com/EmbeddedPlayer/album=${DONUTS_ALBUM}/size=${PHONE ? 'small' : 'large'}/bgcol=181a1b/linkcol=f4cf3a/tracklist=false/artwork=small/transparent=true/`;
+  box.append(bar, f); box.dataset.on = '1'; donutTrack('The disc is in. Press play on the dash.');
 }
 function stopDonuts() {
   const box = $('#donuts'); if (!box.dataset.on) return; box.innerHTML = ''; delete box.dataset.on;
-  try { if (playDonuts.win && !playDonuts.win.closed) playDonuts.win.close(); } catch (e) {} playDonuts.win = null;
   $('#radioSt').textContent = donutSt; $('#radioNp').textContent = ''; $('#radioBanner').hidden = true; RADIO.on = true;
 }
 $('#boardClose').onclick = closeBoard; $('#board').onclick = e => { if (e.target.id === 'board') closeBoard(); };
