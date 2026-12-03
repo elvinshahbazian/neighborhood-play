@@ -700,7 +700,7 @@ button,input,select{font:inherit;color:inherit}
       <div class="t-col t-right"><div class="row"><button id="tUse" hidden></button><button class="sm" id="tNos" data-k="Shift" aria-label="Nitro" hidden>N2O</button></div><div class="row"><button data-k="ArrowDown" aria-label="Brake or reverse">BRK</button><button data-k="ArrowUp" aria-label="Gas">GAS</button></div></div>
     </div>
     <div class="tmenu" id="tMenu"><button id="tMap">MAP</button><button id="tMore" aria-expanded="false">MORE</button></div>
-    <div class="tsheet" id="tSheet" hidden><button data-a="radio">Next song</button><button data-a="cam">Camera</button><button data-a="foot">Get out / take car</button><button data-a="drop">Drop off</button><button data-a="horn">Horn</button><button data-a="night">Day / night</button><button data-a="donuts">Donuts</button><button data-a="pause">Pause</button></div>
+    <div class="tsheet" id="tSheet" hidden><button data-a="radio">Next song</button><button data-a="cam">Camera</button><button data-a="foot">Get out / take car</button><button data-a="drop">Drop off</button><button data-a="horn">Horn</button><button data-a="night">Day / night</button><button data-a="donuts">Donuts</button><button data-a="haptic">Haptics on/off</button><button data-a="pause">Pause</button></div>
   </div>
 
   <section class="title" id="title">
@@ -3202,7 +3202,7 @@ addEventListener('resize', resizeGL);
 function blockHeightAt(x, z) { for (const o of OBST) if (x > o.x0 - .6 && x < o.x1 + .6 && z > o.z0 - .6 && z < o.z1 + .6) return o.h; return 0; }
 let lastBump = 0;
 function bump(v) {
-  if (!ac || performance.now() - lastBump < 200) return; lastBump = performance.now();
+  if (!ac || performance.now() - lastBump < 200) return; lastBump = performance.now(); HAP.last = 0; haptic(Math.round(clamp(20 + v * 2.5, 25, 90)));
   const n = ac.createBufferSource(), b = ac.createBuffer(1, 6000, 44100), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 3);
   const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 900; const g = ac.createGain(); g.gain.value = Math.min(1, v / 25);
   n.buffer = b; n.connect(lp); lp.connect(g); g.connect(sfx); n.start();
@@ -3244,6 +3244,7 @@ function updateCar(dt) {
   }
   collideCar();
   const lat = Math.hypot(latx, latz), longA = (vF2 - car.vPrev) / Math.max(dt, 1e-3); car.vPrev = vF2; car.lat = lat;
+  pedalFeel(up, braking, sp, hb, lat);
   // body roll / pitch, spinning and steering wheels, brake lights
   const u = carRig.userData;
   // a car rolls a degree or two; a bike lays right over into the corner, lifts its front under power and dives on the brakes
@@ -5301,7 +5302,25 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => keys.delete(e.key.length === 1 ? e.key.toLowerCase() : e.key));
 addEventListener('blur', () => keys.clear());
-document.querySelectorAll('#touch button[data-k]').forEach(b => { const k = b.dataset.k; b.onpointerdown = e => { e.preventDefault(); keys.add(k); b.classList.add('on'); }; b.onpointerup = b.onpointerleave = b.onpointercancel = () => { keys.delete(k); b.classList.remove('on'); }; b.oncontextmenu = e => e.preventDefault(); });
+document.querySelectorAll('#touch button[data-k]').forEach(b => { const k = b.dataset.k; b.onpointerdown = e => { e.preventDefault(); keys.add(k); b.classList.add('on'); haptic(k === 'ArrowDown' ? 28 : k === 'ArrowUp' ? 14 : k === ' ' ? 22 : k === 'Shift' ? 40 : 0); }; b.onpointerup = b.onpointerleave = b.onpointercancel = () => { keys.delete(k); b.classList.remove('on'); }; b.oncontextmenu = e => e.preventDefault(); });
+/* ---- haptics: the pedals push back. A tick when you put your foot down, a pulse that quickens as the engine climbs, a hard judder under braking, a thump when you hit something ---- */
+// Android has a vibration motor a page can drive directly. An iPhone does not offer that, but flipping one of its switch controls makes the phone tick, so a hidden switch stands in.
+const HAP = { on: true, sw: null, last: 0, next: 0 };
+try { HAP.on = localStorage.getItem('nbhd-haptics') !== 'off'; } catch (e) {}
+function haptic(ms) {
+  if (!ms || !PHONE || !HAP.on) return; const now = performance.now(); if (now - HAP.last < 45) return; HAP.last = now;
+  if (navigator.vibrate) { try { navigator.vibrate(ms); } catch (e) {} return; }
+  if (!HAP.sw) { const l = document.createElement('label'), i = document.createElement('input'); i.type = 'checkbox'; i.setAttribute('switch', ''); i.tabIndex = -1; l.setAttribute('aria-hidden', 'true'); l.style.display = 'none'; l.append(i); document.body.append(l); HAP.sw = l; }
+  HAP.sw.click();
+}
+// called every frame while driving on a phone
+function pedalFeel(up, braking, sp, hb, lat) {
+  if (!PHONE || !HAP.on) return; const now = performance.now(); if (now < HAP.next) return;
+  if (braking && sp > 3) { haptic(Math.round(14 + Math.min(sp, 40) * .5)); HAP.next = now + clamp(170 - sp * 2.5, 70, 170); }       // the harder the stop, the quicker and heavier the judder
+  else if ((hb || lat > 6) && sp > 6) { haptic(18); HAP.next = now + 90; }                                                          // tyres letting go
+  else if (up && sp > .5) { haptic(car.boosting ? 14 : 7); HAP.next = now + clamp(300 - sp * 6, car.boosting ? 60 : 95, 300); }     // the engine, faster as it climbs
+  else HAP.next = now + 60;
+}
 // on a phone: one button for whatever is in front of you, a map button, and a short sheet for everything a keyboard would have done
 function useHere() { if (inMarker) goInside(inMarker); else if (inGate) useGate(inGate); else if (inSpot) openHideout(); else if (nearRider && !foot.on) pickUp(nearRider); }
 function pauseGame() { if (mode !== 'drive') return; mode = 'title'; $('#title').hidden = false; $('#hud').hidden = true; $('#tSheet').hidden = true; engine(false); stopRadio(); stopDonuts(); }
@@ -5314,6 +5333,7 @@ $('#tMore').onclick = () => { const s = $('#tSheet'); s.hidden = !s.hidden; $('#
 $('#tSheet').onclick = e => {
   const a = e.target.dataset.a; if (!a) return; $('#tSheet').hidden = true; $('#tMore').setAttribute('aria-expanded', false);
   if (a === 'radio') { stopDonuts(); RADIO.on = true; startRadio(); setTimeout(showRadio, 300); }
+  if (a === 'haptic') { HAP.on = !HAP.on; try { localStorage.setItem('nbhd-haptics', HAP.on ? 'on' : 'off'); } catch (e) {} toast(HAP.on ? 'Haptics on.' : 'Haptics off.'); HAP.last = 0; haptic(30); }
   if (a === 'cam') cam.far = !cam.far; if (a === 'foot') footKey(); if (a === 'horn') horn(); if (a === 'night') cycleTimeMode(); if (a === 'pause') pauseGame();
   if (a === 'drop') PASSENGERS.length ? dropOff(PASSENGERS[PASSENGERS.length - 1]) : toast('Nobody is riding with you.');
   if (a === 'donuts') $('#donuts').dataset.on ? stopDonuts() : dillaIn() ? playDonuts() : toast('Spin five donuts in a row and see who turns up.');
