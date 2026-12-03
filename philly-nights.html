@@ -258,7 +258,9 @@ button,input,select{font:inherit;color:inherit}
 .room[data-house="joel"]{background:radial-gradient(circle at 25% 25%,#7d8a2e 0 9px,transparent 10px),radial-gradient(circle at 75% 75%,#7d8a2e 0 9px,transparent 10px),radial-gradient(circle at 25% 25%,transparent 0 13px,#5d6820 14px 16px,transparent 17px),#3f4718;background-size:48px 48px}
 .room[data-house="kev"]{background:radial-gradient(circle,#e5b12f 0 8px,#c8762b 9px 14px,#7b3f16 15px 20px,transparent 21px),#3b2210;background-size:46px 46px}
 .room[data-house="dolly"]{background:radial-gradient(circle at 50% 50%,#e46a9a 0 6px,transparent 7px),radial-gradient(circle at 50% 50%,transparent 0 12px,#b6487a 13px 15px,transparent 16px),repeating-linear-gradient(45deg,#4a1d33 0 10px,#55223b 10px 20px);background-size:40px 40px,40px 40px,auto}
-.room-head{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px}
+.room-head{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;position:sticky;top:0;z-index:5;background:var(--night);padding-block:8px;margin-block:-8px 0}
+#hTape.primary:not(:disabled){background:var(--h);border-color:var(--h);color:#141012}
+.phone .room-head{gap:6px 8px}.phone .room-head .neon{font-size:22px}.phone .room-head .sub{display:none}.phone .room-head .btn{padding:7px 9px;font-size:11px;letter-spacing:.06em}
 .neon{font-family:var(--f-funk);font-size:clamp(34px,6vw,56px);line-height:1;color:var(--h);text-shadow:0 0 6px var(--h),0 0 18px color-mix(in srgb,var(--h) 60%,transparent),3px 3px 0 #000;transform:rotate(-2deg)}
 .sub{font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:var(--cream);text-shadow:1px 1px 0 #000}
 .grow{margin-right:auto;display:flex;flex-direction:column;gap:6px}
@@ -739,6 +741,7 @@ button,input,select{font:inherit;color:inherit}
     <div class="room-in">
       <header class="room-head">
         <div class="grow"><div class="neon" id="hName"></div><div class="sub" id="hRole"></div></div>
+        <button class="btn primary" id="hTape" hidden>Put it on tape</button>
         <button class="btn" id="hPlay" aria-pressed="false">Play tape</button>
         <button class="btn" id="hSwap" hidden></button>
         <button class="btn" id="hBack">Back to the car</button>
@@ -1754,7 +1757,7 @@ function harmonyPanel(d) {
   box.append(acts);
 }
 function renderDeck(loading) {
-  const d = $('#deck'); d.innerHTML = '';
+  const d = $('#deck'); d.innerHTML = ''; $('#hTape').hidden = true;
   if (!deckSel) { d.append(el('h3', null, 'The deck'), el('p', 'empty', 'Pick a loop from the crate. It plays in time and in key with everything already on tape.')); return; }
   const { s } = deckSel, pl = plan(s, deckSel.oct, deckSel.tm), L = layers[curHouse], onTape = L && L.s.id === s.id && !preview;
   d.append(el('h3', null, onTape ? 'On tape' : 'Auditioning'));
@@ -1775,10 +1778,10 @@ function renderDeck(loading) {
   r.oninput = () => { deckSel.level = +r.value; if (onTape) { L.level = deckSel.level; applyGains(); } else if (preview) { preview.level = deckSel.level; applyGains(); } };
   lv.append(r); d.append(lv);
   harmonyPanel(d);
-  const acts = el('div', 'ctl');
-  if (onTape) acts.append(btnEl('Take it off tape', '', () => { removeLayer(curHouse); renderDeck(); renderCrate(); renderStack(); }));
-  else acts.append(btnEl(L ? `Swap it onto tape (replaces ${L.s.song})` : 'Put it on tape', 'primary', commitPreview, !preview || preview.s.id !== s.id || !!loading));
-  d.append(acts);
+  // the one button that matters sits up in the header, next to Play tape and Back to the car, so it is always in reach
+  const tb = $('#hTape'); tb.hidden = false; tb.className = 'btn' + (onTape ? '' : ' primary');
+  if (onTape) { tb.textContent = 'Take it off tape'; tb.disabled = false; tb.title = ''; tb.onclick = () => { removeLayer(curHouse); renderDeck(); renderCrate(); renderStack(); }; }
+  else { tb.textContent = L ? 'Swap it onto tape' : 'Put it on tape'; tb.title = L ? `Replaces ${L.s.song}` : ''; tb.disabled = !preview || preview.s.id !== s.id || !!loading; tb.onclick = commitPreview; }
 }
 function btnEl(t, cls, fn, dis) { const b = el('button', 'btn ' + cls, t); b.onclick = fn; b.disabled = !!dis; return b; }
 async function rebuildDeckVoice() {
