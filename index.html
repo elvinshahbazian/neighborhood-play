@@ -1196,10 +1196,8 @@ function alignLoop(buf, off, bpm) {
 async function loadOrig(s) {
   if (ORIG.has(s.id)) { const b = ORIG.get(s.id); lru(ORIG, s.id, b, 10); return b; }
   let buf = await decodeFile(s);
-  if (s.bpm && !s.full && s.house !== 'radio') {
-    const off = await findOne(s, buf); buf = alignLoop(buf, off, s.bpm);
-    if (off > .04 && !s.oneTold) { s.oneTold = true; toast(`${s.song} · ${s.inst}: the 1 was ${(off * s.bpm / 60).toFixed(1)} beats in. Loop starts there now.`); }
-  }
+  // The stems are cut on the bar line and every loop of a song starts on the same 1. They play from the top of the file, exactly as cut:
+  // guessing a downbeat per file and rotating to it pulled the drums, bass, keys and vocals of the same song apart.
   s.dur = buf.duration; s.bars = Math.max(1, Math.round(s.dur * s.bpm / 240));
   lru(ORIG, s.id, buf, 10); return buf;
 }
@@ -1394,19 +1392,27 @@ function applyGains() {
   }
   if (preview && preview.nodes) preview.nodes.g.gain.setTargetAtTime(preview.level, t, .015);
 }
-function startVoice(v, when) {
-  if (v.src) { try { v.src.stop(); } catch (e) {} v.src = null; }
+function cueVoice(v, w) {
+  if (v.src) { try { v.src.stop(w); } catch (e) {} v.src = null; }
   if (!TR.playing || !v.buf || !v.nodes) return;
   const src = ac.createBufferSource(); src.buffer = v.buf; src.loop = true; src.connect(v.nodes.inp);
-  const w = Math.max(when, ac.currentTime + .01);
+  src.playbackRate.value = MUS.rate || 1;
   src.start(w, mod(w - TR.t0, v.buf.duration)); v.src = src;
+}
+// Every loop is cued from the one tape clock. If nitro has bent the tempo since the last cue, the clock is only an estimate of where the
+// running loops really are, so all of them are re-cued together at the same instant: nothing can sit off the beat against anything else.
+function startVoice(v, when) {
+  if (!TR.playing) { if (v.src) { try { v.src.stop(); } catch (e) {} v.src = null; } return; }
+  const w = Math.max(when, ac.currentTime + .01);
+  if (TR.bent) { TR.bent = false; for (const x of voices()) cueVoice(x, w); if (!voices().includes(v)) cueVoice(v, w); }
+  else cueVoice(v, w);
 }
 function voices() { const v = Object.values(layers); if (preview) v.push(preview); return v; }
 function startTransport() {
   initAudio(); ac.resume();
   if (TR.playing) return;
   if (!voices().some(v => v.buf)) { toast('Nothing on tape yet. Pick a loop at one of the houses.'); return; }
-  TR.playing = true; TR.t0 = ac.currentTime + .08;
+  TR.playing = true; TR.t0 = ac.currentTime + .08; TR.bent = false;
   stopRadio(); stopDonuts();
   voices().forEach(v => startVoice(v, TR.t0)); syncPlay();
 }
@@ -2457,7 +2463,7 @@ function updateMusic(dt) {
   MUS.turbo = clamp((MUS.turbo || 0) + (driving && PWR.turbo > 0 ? dt / 1.1 : -dt / 1.8), 0, 1);
   const bpm = (TR.playing ? SESSION.bpm : RADIO.bpm) || 95, n = ease(MUS.nitro), tb = ease(MUS.turbo), t = ac.currentTime;
   MUS.rate = 1 + n * 9 / bpm; MUS.warp = Math.max(n, tb); // only nitro touches the tempo: nine beats a minute at full warp. Turbo is all flange and hall.
-  if (TR.playing) TR.t0 -= (MUS.rate - 1) * dt; // keep the tape's clock honest, so a loop started later still lands on the beat
+  if (TR.playing && MUS.rate !== 1) { TR.t0 -= (MUS.rate - 1) * dt; TR.bent = true; } // keep the tape's clock honest, so a loop started later still lands on the beat
   if (Math.abs(n + tb * 2 - MUS.sent) < .004 && frameN % 30) return; MUS.sent = n + tb * 2;
   for (const src of musicSources()) src.playbackRate.setTargetAtTime(MUS.rate, t, .05);
   for (const d of WARP.depths) d.setTargetAtTime((1 - 1 / MUS.rate) * WARP.A, t, .05); // exactly as much pitch down as the speed-up put on
