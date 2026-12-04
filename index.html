@@ -702,7 +702,7 @@ button,input,select{font:inherit;color:inherit}
       <div class="t-col t-right"><div class="row"><button id="tUse" hidden></button><button class="sm" id="tNos" data-k="Shift" aria-label="Nitro" hidden>N2O</button></div><div class="row"><button data-k="ArrowDown" aria-label="Brake or reverse">BRK</button><button data-k="ArrowUp" aria-label="Gas">GAS</button></div></div>
     </div>
     <div class="tmenu" id="tMenu"><button id="tMap">MAP</button><button id="tMore" aria-expanded="false">MORE</button></div>
-    <div class="tsheet" id="tSheet" hidden><button data-a="radio">Next song</button><button data-a="cam">Camera</button><button data-a="foot">Get out / take car</button><button data-a="drop">Drop off</button><button data-a="horn">Horn</button><button data-a="night">Day / night</button><button data-a="donuts">Donuts</button><button data-a="haptic">Haptics on/off</button><button data-a="pause">Pause</button></div>
+    <div class="tsheet" id="tSheet" hidden><button data-a="radio">Next song</button><button data-a="cam">Camera</button><button data-a="foot">Get out / take car</button><button data-a="drop">Drop off</button><button data-a="horn">Horn</button><button data-a="night">Day / night</button><button data-a="donuts">Donuts</button><button data-a="sound">Restart sound</button><button data-a="haptic">Haptics on/off</button><button data-a="pause">Pause</button></div>
   </div>
 
   <section class="title" id="title">
@@ -1077,6 +1077,7 @@ let ac = null, masterIn, masterFx, masterGain, masterAn, sfx;
 function initAudio() {
   if (ac) return;
   ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+  ac.onstatechange = () => { if (!document.hidden) wakeAudio(); };
   masterIn = ac.createGain();
   masterFx = makeChain(ac, MASTER.fx, true);
   masterGain = ac.createGain(); masterGain.gain.value = MASTER.level;
@@ -1086,6 +1087,45 @@ function initAudio() {
   buildWarp(); masterGain.connect(WARP.inp); WARP.out.connect(lim); // all music passes through the warp rack on its way out
   setTimeout(async () => { for (const r of RIDERS) for (const [t, q] of r.chain) await fxGain(t, q); }, 400); // measure every passenger's effects before anyone gets in
   sfx = ac.createGain(); sfx.gain.value = .9; sfxLP = ac.createBiquadFilter(); sfxLP.type = 'lowpass'; sfxLP.frequency.value = 20000; sfx.connect(sfxLP); sfxLP.connect(ac.destination);
+}
+
+/* ---- keeping the sound alive ----
+   A browser can put the audio to sleep behind the game's back: a phone call, switching apps, locking the screen, a notification,
+   headphones or a speaker connecting. Nothing used to wake it again, so the game stayed silent until the page was reloaded.
+   Now it is woken on every return to the page and on every touch or key; and if the sound engine itself has died, it is rebuilt. */
+function wakeAudio() { if (ac && ac.state !== 'running' && ac.state !== 'closed') { try { const p = ac.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {} } }
+for (const ev of ['pointerdown', 'pointerup', 'touchend', 'keydown', 'click']) addEventListener(ev, wakeAudio, true);
+addEventListener('pageshow', wakeAudio); addEventListener('focus', wakeAudio); document.addEventListener('visibilitychange', () => { if (!document.hidden) wakeAudio(); });
+const AW = { t: 0, last: -1, stall: 0, lastFix: -99, busy: false, buf: null };
+async function restartSound(auto) {
+  if (!ac || AW.busy) return; AW.busy = true;
+  try {
+    const was = TR.playing, radio = !!RADIO.src || (RADIO.on && mode === 'drive' && !TR.playing && !$('#donuts').dataset.on), engOn = !!(eng && eng.on), old = ac;
+    if (was) stopTransport(); stopRadio();
+    try { old.onstatechange = null; old.close(); } catch (e) {}
+    ac = null; eng = null; siren = null; sfxLP = null; busNodes = []; for (const k of Object.keys(WARP)) delete WARP[k]; MUS.sent = -1;
+    initAudio(); try { await ac.resume(); } catch (e) {}
+    rebuildBus();
+    for (const L of Object.values(layers)) buildChannel(L);
+    if (preview) { const inp = ac.createGain(), g = ac.createGain(); inp.connect(g); g.connect(masterIn); preview.nodes = { inp, g }; preview.src = null; }
+    applyGains();
+    if (engOn) engine(true);
+    if (was) startTransport(); else if (radio && mode === 'drive') startRadio();
+    if (!auto) toast('Sound restarted.');
+  } catch (e) { console.error(e); } finally { AW.busy = false; AW.last = -1; AW.stall = 0; }
+}
+// once a second: is the clock still running, and is what comes out of the desk still a signal?
+function audioWatch(dt) {
+  if (!ac || AW.busy) return; AW.t += dt; if (AW.t < 1) return; AW.t = 0;
+  if (document.hidden) return;
+  if (ac.state !== 'running') { wakeAudio(); AW.last = -1; AW.stall = 0; return; }
+  const now = performance.now() / 1000, can = now - AW.lastFix > 20;
+  if (ac.currentTime === AW.last) { if (++AW.stall >= 3 && can) { AW.lastFix = now; restartSound(true); return; } } else AW.stall = 0;
+  AW.last = ac.currentTime;
+  if (masterAn && masterAn.getFloatTimeDomainData && can) {
+    const b = AW.buf || (AW.buf = new Float32Array(256)); masterAn.getFloatTimeDomainData(b);
+    for (let i = 0; i < b.length; i += 16) if (!isFinite(b[i])) { AW.lastFix = now; restartSound(true); return; } // one bad number in a filter and the whole desk goes silent for good
+  }
 }
 
 /* ---- time-stretch + pitch (runs in a worker) ---- */
@@ -1194,12 +1234,12 @@ function alignLoop(buf, off, bpm) {
   return out;
 }
 async function loadOrig(s) {
-  if (ORIG.has(s.id)) { const b = ORIG.get(s.id); lru(ORIG, s.id, b, 10); return b; }
+  if (ORIG.has(s.id)) { const b = ORIG.get(s.id); lru(ORIG, s.id, b, PHONE ? 5 : 10); return b; }
   let buf = await decodeFile(s);
   // The stems are cut on the bar line and every loop of a song starts on the same 1. They play from the top of the file, exactly as cut:
   // guessing a downbeat per file and rotating to it pulled the drums, bass, keys and vocals of the same song apart.
   s.dur = buf.duration; s.bars = Math.max(1, Math.round(s.dur * s.bpm / 240));
-  lru(ORIG, s.id, buf, 10); return buf;
+  lru(ORIG, s.id, buf, PHONE ? 5 : 10); return buf;
 }
 const SESSION = { root: null, bpm: null };
 function shiftFor(s) { return s.root == null || SESSION.root == null ? 0 : mod(SESSION.root - s.root + 6, 12) - 6; }
@@ -1211,12 +1251,12 @@ function plan(s, oct, tm) {
 async function conform(s, oct, tm) {
   const orig = await loadOrig(s), pl = plan(s, oct, tm);
   const key = `${s.id}|${pl.semis}|${pl.bpm}|${pl.bars}`;
-  if (CONF.has(key)) { const b = CONF.get(key); lru(CONF, key, b, 14); return b; }
+  if (CONF.has(key)) { const b = CONF.get(key); lru(CONF, key, b, PHONE ? 8 : 14); return b; }
   const chs = [0, 1].map(c => orig.getChannelData(Math.min(c, orig.numberOfChannels - 1)).slice());
   const out = await runJob(chs, Math.pow(2, pl.semis / 12), pl.T);
   const buf = new AudioBuffer({ length: pl.T, numberOfChannels: 2, sampleRate: 44100 });
   buf.copyToChannel(out[0], 0); buf.copyToChannel(out[1], 1);
-  lru(CONF, key, buf, 14); return buf;
+  lru(CONF, key, buf, PHONE ? 8 : 14); return buf;
 }
 
 /* =================== Pocket-synth style FX =================== */
@@ -5209,7 +5249,7 @@ function horn() { if (!ac) return; const t = ac.currentTime; [392, 494].forEach(
 
 let lastT = 0, frameN = 0;
 function loop(ts) {
-  const t = ts / 1000, dt = Math.min(.05, t - (lastT || t)); lastT = t; frameN++; updateMusic(dt);
+  const t = ts / 1000, dt = Math.min(.05, t - (lastT || t)); lastT = t; frameN++; updateMusic(dt); audioWatch(dt);
   if (worldOK && (mode === 'drive' || mode === 'title' || mode === 'garage')) {
     attachSky(); updateWx(dt, t);
     if (mode === 'drive') { if (!traveling && !hiding) { foot.on ? updateFoot(dt, t) : updateCar(dt); updateAction(dt, t); updatePowers(dt, t); updateParking(dt); } updateWorld2(dt, t); updateSpots(dt, t); drawMinimap(); if (frameN % 5 === 0) updateMeters(); }
@@ -5269,6 +5309,7 @@ addEventListener('drop', async e => {
 const DRIVE_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'w', 'a', 's', 'd', ' '];
 addEventListener('keydown', e => {
   const tag = (e.target.tagName || '').toLowerCase(), typing = tag === 'input' && e.target.type !== 'range' || tag === 'select' || tag === 'textarea';
+  if (e.key === '0' && !typing && !e.metaKey && !e.ctrlKey) { restartSound(); return; } // the sound has gone: bring it back
   if (mode === 'garage') {
     if (e.key === 'Escape') { $('#garage').hidden = true; if (garageLight) garageLight.intensity = 0; mode = 'title'; $('#title').hidden = false; }
     if (e.key === 'ArrowLeft') garageStep(-1); if (e.key === 'ArrowRight') garageStep(1); if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') garageGo();
@@ -5342,6 +5383,7 @@ $('#tMore').onclick = () => { const s = $('#tSheet'); s.hidden = !s.hidden; $('#
 $('#tSheet').onclick = e => {
   const a = e.target.dataset.a; if (!a) return; $('#tSheet').hidden = true; $('#tMore').setAttribute('aria-expanded', false);
   if (a === 'radio') { stopDonuts(); RADIO.on = true; startRadio(); setTimeout(showRadio, 300); }
+  if (a === 'sound') restartSound();
   if (a === 'haptic') { HAP.on = !HAP.on; try { localStorage.setItem('nbhd-haptics', HAP.on ? 'on' : 'off'); } catch (e) {} toast(HAP.on ? 'Haptics on.' : 'Haptics off.'); HAP.last = 0; haptic(30); }
   if (a === 'cam') cam.far = !cam.far; if (a === 'foot') footKey(); if (a === 'horn') horn(); if (a === 'night') cycleTimeMode(); if (a === 'pause') pauseGame();
   if (a === 'drop') PASSENGERS.length ? dropOff(PASSENGERS[PASSENGERS.length - 1]) : toast('Nobody is riding with you.');
