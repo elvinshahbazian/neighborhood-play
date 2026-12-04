@@ -291,6 +291,10 @@ button,input,select{font:inherit;color:inherit}
 .sleeve .m{font-family:var(--f-mono);font-size:12px;text-align:right;color:var(--cream);line-height:1.35}
 .sleeve .m em{font-style:normal;color:var(--hud)}
 .crate-tabs{display:flex;flex-wrap:wrap;gap:6px;padding:0 2px 8px}
+.crate-tabs.artists{align-items:center}
+.crate-tabs .lbl{font-family:var(--f-mono);font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);min-width:48px}
+.phone .crate-tabs.artists{flex:0 0 auto;min-height:46px;padding-bottom:8px;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.phone .crate-tabs.artists .pill{flex:0 0 auto;white-space:nowrap}
 .crate-tabs .pill[aria-pressed="true"]{background:var(--sc,var(--hud));border-color:var(--sc,var(--hud));color:#000}
 .crate-h{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:10px 2px 2px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel,#1a1416);z-index:1}
 .crate-h b{font-weight:900;font-style:italic;text-transform:uppercase;font-size:15px;letter-spacing:.02em}
@@ -314,6 +318,15 @@ button,input,select{font:inherit;color:inherit}
 .chip small{font-family:var(--f-mono);font-style:normal;font-size:11px;color:var(--dim);text-transform:none}
 .chip button{background:var(--panel-2);border:0;color:var(--cream);font-weight:900;width:26px;height:24px;cursor:pointer}
 .chip button[aria-pressed="true"]{background:var(--c);color:#000}
+.chip.strip{flex-direction:column;align-items:stretch;gap:6px;padding:8px 10px;min-width:230px;flex:1 1 230px;max-width:340px}
+.chip.strip.here{box-shadow:inset 0 0 0 2px var(--c)}
+.strip .st-top{display:flex;flex-direction:column;gap:2px;min-width:0}
+.strip .st-top small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.strip .st-row{display:flex;align-items:center;gap:8px}
+.strip input[type=range]{flex:1;min-width:0;accent-color:var(--c);height:28px}
+.strip output{font-family:var(--f-mono);font-style:normal;font-size:12px;color:var(--dim);width:26px;text-align:right}
+.strip .st-row button{width:auto;min-width:34px;height:30px;padding:0 8px;font-style:normal;font-size:12px;letter-spacing:.04em}
+.strip .st-fx.on{background:var(--c);color:#000}
 
 /* ---------- Elvin's studio ---------- */
 .studio{position:absolute;inset:0;z-index:16;overflow:auto;background:#1a100b}
@@ -1698,6 +1711,17 @@ function crateFit(s) {
   return harmonize({ s, oct: 0, tm: 1 }, ref, curHouse === 'pino');
 }
 let crateSec = 'all';
+// whose record is it? The whole songs on the radio are named "Artist - Song", and the vocal stems carry the singer in brackets: between them every song finds its artist.
+let crateArtist = 'all', crateSong = 'all', ARTISTS = null;
+function artistOf(song) {
+  if (!ARTISTS || ARTISTS.n !== LIB.all.length) {
+    const m = new Map(), nice = new Map(), put = (sg, a) => { a = a.trim(); const k = a.toLowerCase(); if (!nice.has(k) || (nice.get(k) === k && a !== k)) nice.set(k, a); const key = sg.trim().toLowerCase(); if (!m.has(key)) m.set(key, k); };
+    for (const s of LIB.all) { const nm = (s.name || '').replace(/\.[a-z0-9]+$/i, ''), parts = nm.split(' - '); if (!/\d\s*bpm/i.test(nm) && parts.length === 2) put(parts[1], parts[0]); }
+    for (const s of LIB.all) { const b = /\(([^)]+)\)/.exec(s.name || ''); if (b && s.song) put(s.song, b[1]); }
+    ARTISTS = { n: LIB.all.length, m, nice };
+  }
+  const k = ARTISTS.m.get((song || '').trim().toLowerCase()); return k ? ARTISTS.nice.get(k) : null;
+}
 function renderCrate() {
   const box = $('#crate'); box.innerHTML = '';
   let list = (LIB.byHouse[curHouse] || []).slice();
@@ -1709,6 +1733,21 @@ function renderCrate() {
     const t = el('button', 'pill', 'Best fit first'); t.setAttribute('aria-pressed', sortFit); t.onclick = () => { sortFit = !sortFit; renderCrate(); };
     bar.append(t); box.append(bar);
   }
+  // pick an artist and the crate is only their records; pick one of their songs and it is only that song. The choice follows you from house to house.
+  { const arts = [...new Set(list.map(s => artistOf(s.song)).filter(Boolean))].sort((x, y) => x.localeCompare(y));
+    if (arts.length > 1) {
+      if (crateArtist !== 'all' && !arts.includes(crateArtist)) crateArtist = 'all';
+      const row = el('div', 'crate-tabs artists'); row.append(el('span', 'lbl', 'Artist'));
+      for (const a of ['all', ...arts]) { const b = el('button', 'pill'); b.textContent = a === 'all' ? 'Everyone' : a; b.setAttribute('aria-pressed', crateArtist === a); b.onclick = () => { crateArtist = a; crateSong = 'all'; renderCrate(); }; row.append(b); }
+      box.append(row);
+      if (crateArtist !== 'all') {
+        list = list.filter(s => artistOf(s.song) === crateArtist);
+        const songs = [...new Set(list.map(s => s.song))];
+        if (crateSong !== 'all' && !songs.includes(crateSong)) crateSong = 'all';
+        if (songs.length > 1) { const r2 = el('div', 'crate-tabs artists'); r2.append(el('span', 'lbl', 'Song')); for (const sg of ['all', ...songs]) { const b = el('button', 'pill'); b.textContent = sg === 'all' ? 'All songs' : sg; b.setAttribute('aria-pressed', crateSong === sg); b.onclick = () => { crateSong = sg; renderCrate(); }; r2.append(b); } box.append(r2); }
+        if (crateSong !== 'all') list = list.filter(s => s.song === crateSong);
+      } else crateSong = 'all';
+    } }
   // what part of a song are you after? Sections are whole verses and choruses; loops are the short four-bar cuts.
   const have = k => list.some(s => k === 'loop' ? !s.sec : s.secKind === k || (k === 'other' && s.sec && !['verse', 'chorus', 'bridge'].includes(s.secKind)));
   const tabs = [['all', 'Everything'], ['verse', 'Verses'], ['chorus', 'Choruses'], ['bridge', 'Bridges'], ['other', 'Intros & parts'], ['loop', 'Short loops']].filter(([k]) => k === 'all' || have(k));
@@ -1880,15 +1919,22 @@ function removeLayer(h, quiet) {
   L.nodes && L.nodes.pan.disconnect(); delete layers[h];
   if (!quiet) { applyGains(); updateMeters(); renderSessions(); relockDependents(h); if (!voices().length) stopTransport(); }
 }
+// what is on tape, as a small mixer: every part has its fader, a mute and its own rack, at whichever house you happen to be standing in
 function renderStack() {
   const box = $('#hStack'); box.innerHTML = '';
   const ls = CH_ORDER.filter(h => layers[h]);
   if (!ls.length) { box.append(el('p', 'empty', 'Nothing on tape yet. Whatever you put down here plays along at every other house.')); return; }
   for (const h of ls) {
-    const L = layers[h], c = el('div', 'chip'); c.style.setProperty('--c', HOUSES[h].color);
-    c.innerHTML = `<span>${HOUSES[h].name}</span><small></small><button aria-pressed="${L.mute}" title="Mute">M</button>`;
+    const L = layers[h], c = el('div', 'chip strip' + (h === curHouse ? ' here' : '')); c.style.setProperty('--c', HOUSES[h].color);
+    const nfx = L.fx.filter(f => f.on !== false).length;
+    c.innerHTML = `<div class="st-top"><span>${HOUSES[h].name}</span><small></small></div><div class="st-row"><input type="range" min="0" max="1" step="0.01" aria-label="${HOUSES[h].name} level"><output></output><button class="st-m" aria-pressed="${L.mute}" title="Mute">M</button><button class="st-fx${nfx ? ' on' : ''}" title="Open this part's effects rack">FX${nfx ? ' ' + nfx : ''}</button></div>`;
     c.querySelector('small').textContent = `${L.s.song} · ${L.s.inst.toLowerCase()}${L.lock ? ' · locked to ' + HOUSES[L.lock.ref].name : L.follow ? ` · following ${HOUSES.pino.name} bass` : ''}`;
-    c.querySelector('button').onclick = e => { L.mute = !L.mute; e.target.setAttribute('aria-pressed', L.mute); applyGains(); };
+    const r = c.querySelector('input'), o = c.querySelector('output'), show = () => { o.textContent = Math.round(L.level * 100); };
+    r.value = L.level; show();
+    r.oninput = () => { L.level = +r.value; show(); if (deckSel && deckSel.house === h && deckSel.s.id === L.s.id) deckSel.level = L.level; applyGains(); };
+    r.onchange = () => { if (h === curHouse && mode === 'house') renderDeck(); };
+    c.querySelector('.st-m').onclick = e => { L.mute = !L.mute; e.target.setAttribute('aria-pressed', L.mute); applyGains(); };
+    c.querySelector('.st-fx').onclick = () => openOp1(h);
     box.append(c);
   }
 }
@@ -2204,7 +2250,7 @@ function openOp1(target) {
   $('#opTarget').textContent = target === 'master' ? 'The master bus' : `${HOUSES[target].who} · ${layers[target].s.inst}`;
   $('#op1').hidden = false; renderRack(); $('#opDone').focus({ preventScroll: true });
 }
-function closeOp1() { $('#op1').hidden = true; fxTarget = null; if (mode === 'studio') renderConsole(); }
+function closeOp1() { $('#op1').hidden = true; fxTarget = null; if (mode === 'studio') renderConsole(); if (mode === 'house') renderStack(); }
 function renderRack() {
   const box = $('#rackSlots'), ch = curChain(); box.innerHTML = ''; rackVus.length = 0;
   for (let i = 0; i < MAXFX; i++) {
