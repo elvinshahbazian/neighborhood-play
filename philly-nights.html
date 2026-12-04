@@ -3221,8 +3221,8 @@ function buildStreetLife(C, rng) {
   }
   // traffic: a loop around the middle ring plus two cross-town streets
   const ring = [[-90, -90], [90, -90], [90, 90], [-90, 90]].map(([x, z]) => [ox + x, oz + z]);
-  for (let i = 0; i < 6; i++) { const m = makeCar(C, rng); G.add(m); traffic.push({ m, kind: 'ring', t: i / 6, speed: 14 + rng() * 5, v: 0, ring, side: sd, grp: G, r: m.userData.r }); }
-  for (let i = 0; i < 4; i++) { const m = makeCar(C, rng, true); G.add(m); traffic.push({ m, kind: 'line', lz: oz + (i < 2 ? -30 + 3.4 * sd : 30 - 3.4 * sd), dir: i < 2 ? 1 : -1, lx: ox - 150 + i * 80, xmin: ox - 170, xmax: ox + 170, speed: 13 + rng() * 4, v: 0, grp: G, r: m.userData.r }); }
+  for (let i = 0; i < 6; i += 2) { const m = makeCar(C, rng); G.add(m); traffic.push({ m, kind: 'ring', t: i / 6, speed: 14 + rng() * 5, v: 0, ring, side: sd, grp: G, r: m.userData.r }); }
+  for (let i = 0; i < 4; i += 2) { const m = makeCar(C, rng, true); G.add(m); traffic.push({ m, kind: 'line', lz: oz + (i < 2 ? -30 + 3.4 * sd : 30 - 3.4 * sd), dir: i < 2 ? 1 : -1, lx: ox - 150 + i * 80, xmin: ox - 170, xmax: ox + 170, speed: 13 + rng() * 4, v: 0, grp: G, r: m.userData.r }); }
   // pedestrians walking the sidewalks
   const N = 34, bodyG = new THREE.CylinderGeometry(.22, .27, 1.15, 8), headG = new THREE.SphereGeometry(.17, 10, 8);
   const pb = new THREE.InstancedMesh(bodyG, new THREE.MeshStandardMaterial({ roughness: .8 }), N), ph = new THREE.InstancedMesh(headG, new THREE.MeshStandardMaterial({ roughness: .6 }), N);
@@ -3257,7 +3257,7 @@ function bump(v) {
   n.buffer = b; n.connect(lp); lp.connect(g); g.connect(sfx); n.start();
 }
 function collideCar() {
-  const hit = collideBlocksV(car, RIDE.bike ? 1.05 : 1.8, true);
+  const hit = collideBlocksV(car, RIDE.bike ? 1.05 : 1.8);
   if (hit > 7) { bump(hit); crashFx(); damage(hit * .8); shake = Math.min(1.2, shake + hit / 25); sparkBurst(car.x + Math.sin(car.h) * 2.4, .6, car.z + Math.cos(car.h) * 2.4, 8, 6); }
 }
 function placeCarOutside(id) {
@@ -3274,15 +3274,14 @@ function updateCar(dt) {
   let acc = 0; const braking = dn && vF > 1;
   if (up) { const pw = ridePower(); acc = pw.acc * (1 - Math.max(0, vF) / pw.top); } else if (dn) acc = vF > 1 ? -46 : -14;
   car.vx += fx * acc * dt; car.vz += fz * acc * dt;
-  const latx = car.vx - fx * vF, latz = car.vz - fz * vF, grip = hb ? 1.4 : RIDE.grip * 1.35, k = Math.min(1, grip * dt);
+  const latx = car.vx - fx * vF, latz = car.vz - fz * vF, grip = hb ? 1.2 : RIDE.grip, k = Math.min(1, grip * dt);
   car.vx -= latx * k; car.vz -= latz * k;
   const drag = .22 + (!up && !dn ? .5 : 0) + (hb ? .9 : 0);
   car.vx *= 1 - drag * dt; car.vz *= 1 - drag * dt;
   const sp = Math.hypot(car.vx, car.vz);
-  // the faster the car is going, the less lock the wheel gives: it turns at about the same calm rate at any speed, and only the handbrake swings it round
-  const yawMax = (hb ? 2.1 : 1.75) / (1 + sp / 60), target = ((lf ? 1 : 0) - (rt ? 1 : 0)) * Math.min(.6, Math.atan(yawMax * 2.9 / Math.max(sp, 3)));
+  const target = ((lf ? 1 : 0) - (rt ? 1 : 0)) * .62 / (1 + sp / 22);
   // the keys are all-or-nothing, so the wheel is eased twice: the hands wind lock on and off, then the front wheels follow the hands. No kink in the turn at either end.
-  car.hands = (car.hands || 0) + (target - (car.hands || 0)) * (1 - Math.exp(-dt * (target ? 5.2 : 7.7)));
+  car.hands = (car.hands || 0) + (target - (car.hands || 0)) * (1 - Math.exp(-dt * (target ? 5 : 6.5)));
   car.steer += (car.hands - car.steer) * (1 - Math.exp(-dt * 10));
   const vF2 = car.vx * fx + car.vz * fz;
   car.h += vF2 * Math.tan(car.steer) / 2.9 * dt * (hb ? 1.5 : 1) * RIDE.steer + car.w * dt; car.w *= Math.pow(.05, dt);
@@ -3361,7 +3360,14 @@ function updateLife(dt, t) {
       // ease off when the player or a cop is just ahead in the lane
       const [px0, pz0, ry0] = lanePos(c), hx = Math.sin(ry0), hz = Math.cos(ry0);
       const blocked = [car, ...COPS].some(o => { const dx = o.x - px0, dz = o.z - pz0, ahead = dx * hx + dz * hz; return ahead > 0 && ahead < 12 && Math.abs(dx * hz - dz * hx) < 2.6; });
-      const want = blocked ? 0 : c.speed;
+      // you coming up fast behind them: more often than not they see you in the mirror, pull over to the side away from you and ease off
+      { const dx = car.x - px0, dz = car.z - pz0, behind = -(dx * hx + dz * hz), lat = dx * hz - dz * hx, closing = car.vx * hx + car.vz * hz - c.v;
+        const coming = !foot.on && behind > 2 && behind < 26 && Math.abs(lat) < 3.2 && closing > 4;
+        if (coming) { c.yGone = 0; if (c.yRoll == null) { c.yRoll = Math.random() < .65; c.yDir = lat >= 0 ? -1 : 1; } if (c.yRoll) c.yT = 2.2; }
+        else { c.yGone = (c.yGone || 0) + dt; if (c.yGone > 4) c.yRoll = null; }
+        c.yT = Math.max(0, (c.yT || 0) - dt);
+        const tgt = c.yT > 0 ? c.yDir * 2.7 : 0; c.off = (c.off || 0) + (tgt - (c.off || 0)) * Math.min(1, dt * (tgt ? 3.2 : 1.4)); if (Math.abs(c.off) < .01 && !tgt) c.off = 0; }
+      const want = blocked ? 0 : c.yT > 0 ? c.speed * .7 : c.speed;
       if (blocked) { c.blk = (c.blk || 0) + dt; if (c.blk > 1.5) { honkAt(c); c.blk = -2.5 - Math.random() * 2; } } else c.blk = 0; // lean on the horn at whoever is in the way
       c.v += (want - c.v) * Math.min(1, dt * (want < c.v ? 4 : 1));
       if (c.kind === 'ring') c.t = (c.t + c.v * dt / 720) % 1;
@@ -3575,7 +3581,7 @@ function updateCop(c, dt) {
   if (Math.abs(diff) > 1.3) thr *= .5;
   if (c.rev > 0) { c.rev -= dt; thr = -1; st = -st; }
   else { if (thr > 0 && sp0 < 1.5) c.stuck += dt; else c.stuck = 0; if (c.stuck > 1) { c.rev = .9; c.stuck = 0; } }
-  const r = driveV(c, thr, st, hb, chasing ? (W.stars >= 4 ? 34 : 29.5) : 14, dt);
+  const r = driveV(c, thr, st, hb, chasing ? (W.stars >= 4 ? 37 : 32) : 15, dt);
   collideBlocksV(c, 1.9); poseCar(c, r.vF, dt);
   if (chasing && r.lat > 6 && Math.random() < .4) { const [qx, qz] = wheelPts(c)[0]; puff(qx, .35, qz, '#cfcfcf', 1.4, .9, .8); }
   return r;
@@ -3614,8 +3620,8 @@ function solveCollisions() {
     if (vrel < 0) {
       const jj = -(1.35) * vrel / sum;
       // a knock turns the other car round; yours mostly keeps its line
-      if (!a.kin) { a.o.vx -= jj * ia * nx; a.o.vz -= jj * ia * nz; a.o.w = (a.o.w || 0) + rand(-1, 1) * jj * ia * (a.kind === 'player' ? .08 : .14); }
-      if (!b.kin) { b.o.vx += jj * ib * nx; b.o.vz += jj * ib * nz; b.o.w = (b.o.w || 0) + rand(-1, 1) * jj * ib * (b.kind === 'player' ? .08 : .14); }
+      if (!a.kin) { a.o.vx -= jj * ia * nx; a.o.vz -= jj * ia * nz; a.o.w = (a.o.w || 0) + rand(-1, 1) * jj * ia * .14; }
+      if (!b.kin) { b.o.vx += jj * ib * nx; b.o.vz += jj * ib * nz; b.o.w = (b.o.w || 0) + rand(-1, 1) * jj * ib * .14; }
     }
     if (impact > 4) {
       const cx = a.o.x + nx * a.r, cz = a.o.z + nz * a.r;
@@ -3627,7 +3633,7 @@ function solveCollisions() {
           lastHitT = now;
           damage(impact * (pl.kind === 'cop' ? .7 : .55)); if (!foot.on) crashFx();
           if (pl.kind === 'cop') { if (!foot.on) addWanted(1, 'HIT A COP'); }
-          else { if (copsNear(15)) addWanted(.2, 'SEEN CRASHING'); if (impact > 8) addFunk(50, pl.kind === 'parked' ? 'PARKING TICKET' : 'BUMPER CARS', '#ffd23f'); }
+          else { if (copsNear(10)) addWanted(.1, 'SEEN CRASHING'); if (impact > 8) addFunk(50, pl.kind === 'parked' ? 'PARKING TICKET' : 'BUMPER CARS', '#ffd23f'); }
         }
       }
     }
@@ -3662,12 +3668,14 @@ function collectJingle() { if (!ac) return; const t = ac.currentTime; [0, 7, 12,
 function initAction() {
   initFx(); initRecords();
   respawnCops();
-  traffic.forEach(c => { const p = lanePos(c); c.x = p[0]; c.z = p[1]; c.h = p[2]; c.vx = c.vz = c.w = 0; c.loose = 0; c.rec = 0; });
+  traffic.forEach(c => { const p = lanePos(c); c.x = p[0]; c.z = p[1]; c.h = p[2]; c.vx = c.vz = c.w = 0; c.loose = 0; c.rec = 0; c.off = 0; c.yT = 0; c.yRoll = null; });
   parked.forEach(p => { p.vx = p.vz = p.w = 0; });
   renderFunk();
 }
 // where a traffic car's lane puts it right now
-function lanePos(c) {
+// where the lane puts the car, then however far it has pulled over to let you by
+function lanePos(c) { const p = laneBase(c); if (c.off) { p[0] += Math.cos(p[2]) * c.off; p[1] -= Math.sin(p[2]) * c.off; } return p; }
+function laneBase(c) {
   if (c.kind === 'ring') {
     const seg = c.t * 4, i = Math.floor(seg) % 4, f = seg - Math.floor(seg), a = c.ring[i], b = c.ring[(i + 1) % 4];
     const x = a[0] + (b[0] - a[0]) * f, z = a[1] + (b[1] - a[1]) * f, ddx = b[0] - a[0], ddz = b[1] - a[1], len = Math.hypot(ddx, ddz), sd = 3.4 * (c.side || 1);
@@ -3687,8 +3695,8 @@ function updateAction(dt, t) {
   W.seen = COPS.some(c => { const d = Math.hypot(c.x - car.x, c.z - car.z); return hidden ? d < 6 : d < 10 || (d < 28 && losClear(c.x, c.z, car.x, car.z)); });
   if (W.stars > 0) {
     // more stars, more units
-    const want = Math.min(4, W.stars);
-    if (COPS.length < want && Math.random() < dt * .8) { const p = farStreetPoint(70); const c = makeCop(p[0], p[1]); c.chase = true; c.lx = car.x; c.lz = car.z; }
+    const want = Math.min(2, W.stars);
+    if (COPS.length < want && Math.random() < dt * .35) { const p = farStreetPoint(70); const c = makeCop(p[0], p[1]); c.chase = true; c.lx = car.x; c.lz = car.z; }
     if (W.seen) { W.evadeT = 0; COPS.forEach(c => { if (Math.hypot(c.x - car.x, c.z - car.z) < 60) c.chase = true; }); }
     else { W.evadeT += dt; if (W.evadeT > 1.2 + W.stars * .5) clearWanted(true); }
     $('#stars').classList.toggle('evade', !W.seen);
@@ -3698,9 +3706,9 @@ function updateAction(dt, t) {
   } else {
     // a patrol car that watches you speed or drift past it starts a chase
     W.crimeT -= dt;
-    if (W.crimeT <= 0 && !foot.on && nearest && nd < 10 && (sp > 42 || (car.lat || 0) > 14)) { W.crimeT = 10; addWanted(1, sp > 42 ? 'SPEEDING' : 'RECKLESS DRIVING'); }
+    if (W.crimeT <= 0 && !foot.on && nearest && nd < 8 && (sp > 52 || (car.lat || 0) > 16)) { W.crimeT = 30; addWanted(1, sp > 52 ? 'SPEEDING' : 'RECKLESS DRIVING'); }
     // retire extra units once things calm down
-    for (let i = COPS.length - 1; i >= 3; i--) { const c = COPS[i]; if (Math.hypot(c.x - car.x, c.z - car.z) > 80) { scene.remove(c.m); COPS.splice(i, 1); } }
+    for (let i = COPS.length - 1; i >= 1; i--) { const c = COPS[i]; if (Math.hypot(c.x - car.x, c.z - car.z) > 80) { scene.remove(c.m); COPS.splice(i, 1); } }
   }
   // siren and light bars
   const chaser = COPS.filter(c => c.chase && W.stars > 0).sort((a, b) => Math.hypot(a.x - car.x, a.z - car.z) - Math.hypot(b.x - car.x, b.z - car.z))[0];
@@ -3719,7 +3727,7 @@ function updateAction(dt, t) {
   // near misses
   for (const c of [...traffic, ...COPS]) {
     const d = Math.hypot(c.x - car.x, c.z - car.z), rv = Math.hypot((c.vx || 0) - car.vx, (c.vz || 0) - car.vz);
-    if (d > 3.9 && d < 6 && rv > 17 && performance.now() - lastHitT > 800 && (!c.nearT || t - c.nearT > 2.5)) { c.nearT = t; addFunk(100, 'NEAR MISS', '#7fd1ff'); }
+    if (d > 3.9 && d < 6 && rv > 20 && performance.now() - lastHitT > 800 && (!c.nearT || t - c.nearT > 2.5)) { c.nearT = t; addFunk(100, 'NEAR MISS', '#7fd1ff'); }
   }
   // drifting
   const lat = car.lat || 0;
@@ -3910,6 +3918,7 @@ function buildExpansion() {
   for (let x = 190; x < 515; x += 40) { boxAt(.25, 9, .25, steel, x, 4.5, -30); const b = boxAt(1.4, .3, 3, BULB, x, 9, -30); b.castShadow = false; }
   // highway traffic, both directions
   for (let i = 0; i < 6; i++) {
+    if (i % 3 === 2) continue; // thinner traffic
     const east = i % 2 === 0, m = makeCar(CITIES.philly, rng, true); G.add(m);
     traffic.push({ m, kind: 'line', lz: east ? (i < 3 ? -26.5 : -20.5) : (i < 3 ? -33.5 : -39.5), dir: east ? 1 : -1, lx: 180 + i * 55, xmin: 165, xmax: 512, speed: 22 + rng() * 8, v: 0, grp: G, r: m.userData.r });
   }
@@ -3977,7 +3986,7 @@ function highwayX(x0, x1, zc, o) {
     roadSign(lines, o.signBg, x - dir * .4, 9.6, zc + dir * sd * 7, dir > 0 ? -Math.PI / 2 : Math.PI / 2);
   }
   for (let x = x0 + 25; x < x1 - 10; x += 40) { boxAt(.25, 9, .25, M.steel, x, 4.5, zc); const b = boxAt(1.4, .3, 3, M.bulb, x, 9, zc); b.castShadow = false; }
-  for (let i = 0; i < 6; i++) { const east = i % 2 === 0, lane = i < 3 ? 3.5 : 9.5; addTraffic(C, { kind: 'line', lz: zc + (east ? 1 : -1) * sd * lane, dir: east ? 1 : -1, lx: x0 + 15 + i * (len - 30) / 6, xmin: x0 + 2, xmax: x1 - 6, speed: 22 + Math.random() * 8 }); }
+  for (let i = 0; i < 6; i++) { if (i % 3 === 2) continue; const east = i % 2 === 0, lane = i < 3 ? 3.5 : 9.5; addTraffic(C, { kind: 'line', lz: zc + (east ? 1 : -1) * sd * lane, dir: east ? 1 : -1, lx: x0 + 15 + i * (len - 30) / 6, xmin: x0 + 2, xmax: x1 - 6, speed: 22 + Math.random() * 8 }); }
 }
 function makeJet(x, z, stripe, fly) {
   const J = new THREE.Group(); J.position.set(x, 0, z); G.add(J);
@@ -4080,7 +4089,7 @@ function buildPike() {
   for (let z = -1522; z < -1436; z += 6) for (const x of [22, 38]) { const b = boxAt(1.4, .15, .4, tl, x, 7.4, z); b.castShadow = false; }
   for (const z of [-1458, -1502]) { const l = new THREE.PointLight(0xffd9a0, 2.4, 36, 1.5); l.position.set(30, 5.5, z); G.add(l); }
   boxAt(11, 30, 11, M.stone, 62, 13.4, -1480);
-  for (let i = 0; i < 8; i++) { const north = i % 2 === 0, lane = i < 4 ? 3.5 : 9.5; addTraffic(i % 4 < 2 ? P : CITIES.nyc, { kind: 'vline', lx: 30 + (north ? 1 : -1) * lane, dir: north ? -1 : 1, lz: Z1 - 40 - i * 145, zmin: Z0 + 12, zmax: Z1 - 8, speed: 24 + rng() * 8 }); }
+  for (let i = 0; i < 8; i++) { if (i % 3 === 2) continue; const north = i % 2 === 0, lane = i < 4 ? 3.5 : 9.5; addTraffic(i % 4 < 2 ? P : CITIES.nyc, { kind: 'vline', lx: 30 + (north ? 1 : -1) * lane, dir: north ? -1 : 1, lz: Z1 - 40 - i * 145, zmin: Z0 + 12, zmax: Z1 - 8, speed: 24 + rng() * 8 }); }
 }
 function buildNYC() {
   const C = CITIES.nyc, ox = C.ox, oz = C.oz, M = mats(), rng = mulberry(212); G = CG.nyc;
@@ -4373,7 +4382,7 @@ function setCity(id) {
 }
 function respawnCops() {
   clearWanted(false); COPS.forEach(c => scene.remove(c.m)); COPS.length = 0;
-  const C = CITIES[curCity]; for (const [x, z] of [[-24.4, -12], [86.6, 40], [33.4, 100]]) makeCop(C.ox + x, C.oz + z);
+  const C = CITIES[curCity]; for (const [x, z] of [[86.6, 40]]) makeCop(C.ox + x, C.oz + z);
 }
 
 /* =================== the Soulquarians: pick them up, and each one puts an effect on your 2-bus =================== */
@@ -4527,9 +4536,7 @@ function onRecord() {
 }
 function ridePower() {
   const boost = car.boosting;
-  // town speeds in town; the Turnpike is where a car gets to stretch
-  const open = car.z < -300 && car.z > -1500 && car.x < 60 ? .95 : .78;
-  return { acc: RIDE.acc * .87 * (UPG.engine ? 1.2 : 1) * (boost ? 2.1 : 1) * (PWR.turbo > 0 ? 1.25 : 1), top: RIDE.top * open * (UPG.engine ? 1.12 : 1) * (boost ? 1.28 : 1) * (PWR.turbo > 0 ? 1.15 : 1) };
+  return { acc: RIDE.acc * (UPG.engine ? 1.2 : 1) * (boost ? 2.1 : 1) * (PWR.turbo > 0 ? 1.25 : 1), top: RIDE.top * (UPG.engine ? 1.12 : 1) * (boost ? 1.28 : 1) * (PWR.turbo > 0 ? 1.15 : 1) };
 }
 
 /* =================== the garage: Y2K rides in the States, a hire car in London =================== */
