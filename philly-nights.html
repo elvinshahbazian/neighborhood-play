@@ -1114,18 +1114,12 @@ async function restartSound(auto) {
     if (!auto) toast('Sound restarted.');
   } catch (e) { console.error(e); } finally { AW.busy = false; AW.last = -1; AW.stall = 0; }
 }
-// once a second: is the clock still running, and is what comes out of the desk still a signal?
+// once a second: if the browser has put the audio to sleep, wake it. (It never restarts the engine by itself: that is the Restart sound control.)
 function audioWatch(dt) {
   if (!ac || AW.busy) return; AW.t += dt; if (AW.t < 1) return; AW.t = 0;
   if (document.hidden) return;
   if (ac.state !== 'running') { wakeAudio(); AW.last = -1; AW.stall = 0; return; }
-  const now = performance.now() / 1000, can = now - AW.lastFix > 20;
-  if (ac.currentTime === AW.last) { if (++AW.stall >= 3 && can) { AW.lastFix = now; restartSound(true); return; } } else AW.stall = 0;
   AW.last = ac.currentTime;
-  if (masterAn && masterAn.getFloatTimeDomainData && can) {
-    const b = AW.buf || (AW.buf = new Float32Array(256)); masterAn.getFloatTimeDomainData(b);
-    for (let i = 0; i < b.length; i += 16) if (!isFinite(b[i])) { AW.lastFix = now; restartSound(true); return; } // one bad number in a filter and the whole desk goes silent for good
-  }
 }
 
 /* ---- time-stretch + pitch (runs in a worker) ---- */
@@ -1234,12 +1228,12 @@ function alignLoop(buf, off, bpm) {
   return out;
 }
 async function loadOrig(s) {
-  if (ORIG.has(s.id)) { const b = ORIG.get(s.id); lru(ORIG, s.id, b, PHONE ? 5 : 10); return b; }
+  if (ORIG.has(s.id)) { const b = ORIG.get(s.id); lru(ORIG, s.id, b, 10); return b; }
   let buf = await decodeFile(s);
   // The stems are cut on the bar line and every loop of a song starts on the same 1. They play from the top of the file, exactly as cut:
   // guessing a downbeat per file and rotating to it pulled the drums, bass, keys and vocals of the same song apart.
   s.dur = buf.duration; s.bars = Math.max(1, Math.round(s.dur * s.bpm / 240));
-  lru(ORIG, s.id, buf, PHONE ? 5 : 10); return buf;
+  lru(ORIG, s.id, buf, 10); return buf;
 }
 const SESSION = { root: null, bpm: null };
 function shiftFor(s) { return s.root == null || SESSION.root == null ? 0 : mod(SESSION.root - s.root + 6, 12) - 6; }
@@ -1251,12 +1245,12 @@ function plan(s, oct, tm) {
 async function conform(s, oct, tm) {
   const orig = await loadOrig(s), pl = plan(s, oct, tm);
   const key = `${s.id}|${pl.semis}|${pl.bpm}|${pl.bars}`;
-  if (CONF.has(key)) { const b = CONF.get(key); lru(CONF, key, b, PHONE ? 8 : 14); return b; }
+  if (CONF.has(key)) { const b = CONF.get(key); lru(CONF, key, b, 14); return b; }
   const chs = [0, 1].map(c => orig.getChannelData(Math.min(c, orig.numberOfChannels - 1)).slice());
   const out = await runJob(chs, Math.pow(2, pl.semis / 12), pl.T);
   const buf = new AudioBuffer({ length: pl.T, numberOfChannels: 2, sampleRate: 44100 });
   buf.copyToChannel(out[0], 0); buf.copyToChannel(out[1], 1);
-  lru(CONF, key, buf, PHONE ? 8 : 14); return buf;
+  lru(CONF, key, buf, 14); return buf;
 }
 
 /* =================== Pocket-synth style FX =================== */
@@ -1278,6 +1272,9 @@ const FX = {
 };
 const FX_ORDER = ['none', 'pultec', 'punch', 'fet', 'tape', 'mother', 'spring', 'delay', 'cwo'];
 const DIVS = [1 / 16, 1 / 8, 3 / 16, 1 / 4, 3 / 8, 1 / 2, 3 / 4];
+// soft saturation with headroom: the shaper sees the signal at a quarter of its level, so nothing short of four times full scale hits a hard ceiling.
+// Unity gain for quiet signals, bending over gently towards 1/k.
+function satCurve(k) { const n = 4096, c = new Float32Array(n); for (let i = 0; i < n; i++) { const x = (i / (n - 1) * 2 - 1) * 4; c[i] = Math.tanh(x * k) / k; } return c; }
 function tanhCurve(k) { const n = 2048, c = new Float32Array(n); for (let i = 0; i < n; i++) { const x = i / (n - 1) * 2 - 1; c[i] = Math.tanh(x * k) / Math.tanh(k); } return c; }
 function springIR(c, p) {
   const sr = c.sampleRate, len = Math.floor(sr * (.8 + p[0] * 2.6)), ir = c.createBuffer(2, len, sr);
@@ -1347,9 +1344,9 @@ function makeFx(c, type, p0, match) {
     n.set = q => { const old = p; p = q; const cf = 350 * Math.pow(2, p[0] * 3), w = 1 + p[2] * 5; tgt(hp.frequency, cf / w); tgt(lp.frequency, cf * w); tgt(pre.gain, 1 + p[1] * 10); if (!sh.curve || Math.abs(old[1] - p[1]) > .03 || !n._c) { sh.curve = tanhCurve(1 + p[1] * 4); n._c = 1; } tgt(wet.gain, p[3] * .7); tgt(dry.gain, 1 - p[3]); };
   } else if (type === 'punch') {
     const pre = c.createGain(), sh = c.createWaveShaper(), comp = c.createDynamicsCompressor(), air = c.createBiquadFilter(), mk = c.createGain();
-    sh.curve = tanhCurve(2); air.type = 'highshelf'; air.frequency.value = 7000; comp.attack.value = .004; comp.release.value = .12;
+    sh.curve = satCurve(.4); sh.oversample = '2x'; air.type = 'highshelf'; air.frequency.value = 7000; comp.attack.value = .004; comp.release.value = .12;
     input.connect(pre); pre.connect(sh); sh.connect(comp); comp.connect(air); air.connect(mk); mk.connect(wet);
-    n.set = q => { p = q; tgt(pre.gain, 1 + p[0] * 6); tgt(comp.threshold, -6 - p[1] * 34); tgt(comp.ratio, 2 + p[1] * 14); tgt(air.gain, -4 + p[2] * 14); tgt(mk.gain, (1 + p[1] * 1.6) / (1 + p[0] * 1.5)); tgt(wet.gain, p[3]); tgt(dry.gain, 1 - p[3]); };
+    n.set = q => { p = q; tgt(pre.gain, (1 + p[0] * 2) / 4); tgt(comp.threshold, -6 - p[1] * 26); tgt(comp.ratio, 2 + p[1] * 6); tgt(air.gain, -4 + p[2] * 10); tgt(mk.gain, (1 + p[1] * .5) / (1 + p[0] * 1.6)); tgt(wet.gain, p[3]); tgt(dry.gain, 1 - p[3]); };
   } else if (type === 'pultec') {
     // passive tube EQ: boost and cut the lows at once, and a broad, sweet top
     const ls = c.createBiquadFilter(), at = c.createBiquadFilter(), hs = c.createBiquadFilter();
@@ -1360,13 +1357,13 @@ function makeFx(c, type, p0, match) {
     // fast FET limiter: grabs transients, brings the room up
     const pre = c.createGain(), comp = c.createDynamicsCompressor(), mk = c.createGain(); comp.attack.value = .0006; comp.knee.value = 3;
     input.connect(pre); pre.connect(comp); comp.connect(mk); mk.connect(wet);
-    n.set = q => { p = q; tgt(pre.gain, 1 + p[0] * 5); tgt(comp.threshold, -16 - p[0] * 16); tgt(comp.ratio, 4 + p[1] * 16); tgt(comp.release, .04 + p[2] * .4); tgt(mk.gain, (1 + p[0] * 1.3) / (1 + p[0] * 1.9)); tgt(wet.gain, p[3]); tgt(dry.gain, 1 - p[3]); };
+    n.set = q => { p = q; tgt(pre.gain, 1 + p[0] * 2.5); tgt(comp.threshold, -12 - p[0] * 14); tgt(comp.ratio, 4 + p[1] * 12); tgt(comp.release, .06 + p[2] * .4); tgt(mk.gain, 1.35 / (1 + p[0] * 2.2)); tgt(wet.gain, p[3]); tgt(dry.gain, 1 - p[3]); };
   } else if (type === 'tape') {
     // half-inch at 30 ips: soft saturation, a bump down low, a gentle top
     const pre = c.createGain(), sh = c.createWaveShaper(), bump = c.createBiquadFilter(), lp = c.createBiquadFilter(), mk = c.createGain();
-    sh.curve = tanhCurve(1.6); sh.oversample = '2x'; bump.type = 'peaking'; bump.frequency.value = 68; bump.Q.value = 1; lp.type = 'lowpass';
+    sh.curve = satCurve(.42); sh.oversample = '2x'; bump.type = 'peaking'; bump.frequency.value = 68; bump.Q.value = 1; lp.type = 'lowpass';
     input.connect(pre); pre.connect(sh); sh.connect(bump); bump.connect(lp); lp.connect(mk); mk.connect(wet);
-    n.set = q => { p = q; tgt(pre.gain, 1 + p[0] * 4); tgt(bump.gain, p[1] * 7); tgt(lp.frequency, 20000 * Math.pow(.25, p[2])); tgt(mk.gain, 1 / (1 + p[0] * 1.2)); tgt(wet.gain, p[3]); tgt(dry.gain, 1 - p[3]); };
+    n.set = q => { p = q; tgt(pre.gain, (1 + p[0] * 2.5) / 4); tgt(bump.gain, p[1] * 5); tgt(lp.frequency, 20000 * Math.pow(.25, p[2])); tgt(mk.gain, 1 / (1 + p[0] * 1.7)); tgt(wet.gain, p[3]); tgt(dry.gain, 1 - p[3]); };
   } else if (type === 'spring' || type === 'mother') {
     const cv = c.createConvolver(), tone = c.createBiquadFilter(), pd = c.createDelay(1);
     tone.type = 'lowpass'; input.connect(pd); pd.connect(cv); cv.connect(tone); tone.connect(wet);
@@ -2248,13 +2245,34 @@ $('#opDone').onclick = closeOp1;
 $('#op1').onclick = e => { if (e.target.id === 'op1') closeOp1(); };
 
 /* ---- Bob Power: a note on what he hears, and a rough mix if you ask for one ---- */
+// What a rough mix is for: get the balance right and leave headroom. Each part is measured and its fader set so the drums and the bass carry it,
+// the vocal sits on top and the keys tuck in underneath; then a little of the right box on each, never enough to hear it working.
+// rms: how loud the part should sit after its fader (drums are the yardstick)
 const ROUGH = {
-  quest: { level: .92, pan: 0, fx: [['fet', [.5, .3, .35, 1]], ['tape', [.38, .45, .25, 1]]] },
-  pino: { level: .86, pan: 0, fx: [['punch', [.4, .5, .3, 1]], ['pultec', [.5, .3, .1, .4]]] },
-  poyser: { level: .74, pan: -.18, fx: [['cwo', [.25, .35, .1, .3]], ['mother', [.5, .5, .15, .18]]] },
-  booth: { level: .9, pan: .06, fx: [['punch', [.35, .55, .55, 1]], ['pultec', [.1, .25, .45, .7]], ['mother', [.6, .4, .25, .22]]] },
-  master: { level: .9, fx: [['tape', [.3, .35, .2, 1]]] },
+  quest: { rms: .13, pan: 0, fx: [['fet', [.15, .1, .5, 1]]] },
+  pino: { rms: .115, pan: 0, fx: [['punch', [.1, .3, .4, 1]], ['pultec', [.3, .25, .05, .35]]] },
+  poyser: { rms: .07, pan: -.2, fx: [['cwo', [.25, .3, 0, .18]], ['mother', [.45, .5, .1, .1]]] },
+  booth: { rms: .105, pan: .08, fx: [['punch', [.1, .35, .5, 1]], ['pultec', [.05, .2, .3, .7]], ['mother', [.5, .45, .2, .14]]] },
+  other: { rms: .075, pan: .2, fx: [['pultec', [.1, .2, .2, .6]]] },
+  master: { level: .9, fx: [['tape', [.1, .2, .1, 1]]] },
 };
+function loudness(buf) {
+  let s = 0, n = 0, pk = 0;
+  for (let ch = 0; ch < buf.numberOfChannels; ch++) { const d = buf.getChannelData(ch); for (let k = 0; k < d.length; k += 5) { const x = d[k]; s += x * x; n++; const a = x < 0 ? -x : x; if (a > pk) pk = a; } }
+  return { rms: Math.sqrt(s / Math.max(1, n)) || 1e-4, peak: pk || 1e-4 };
+}
+function roughLevels() {
+  const g = {}; let sum = 0, top = 0;
+  for (const h of CH_ORDER) { const L = layers[h]; if (!L || !L.buf) continue; const R = ROUGH[h] || ROUGH.other, m = loudness(L.buf); g[h] = { lvl: R.rms / m.rms, peak: m.peak }; sum += g[h].lvl * g[h].peak; top = Math.max(top, g[h].lvl); }
+  // keep the balance between the parts and move them all together: the loudest fader no higher than the top of its travel,
+  // and the mix clear of the ceiling even on the beat where everything hits at once
+  // a part recorded very quietly tops out at the end of its fader; the rest still come up around it
+  const tot = k => { let s = 0; for (const h in g) s += Math.min(1, g[h].lvl * k) * g[h].peak; return s; };
+  let lo = 0, hi = 1 / Math.max(1e-6, Math.min(...Object.values(g).map(x => x.lvl), 1e6)); if (tot(hi) > 2.6) { for (let i = 0; i < 30; i++) { const m = (lo + hi) / 2; tot(m) > 2.6 ? hi = m : lo = m; } hi = lo; }
+  const k = hi, out = {};
+  for (const h in g) out[h] = clamp(g[h].lvl * k, .06, 1);
+  return out;
+}
 const asFx = list => list.map(([type, p]) => ({ type, p: p.slice(), on: true }));
 function renderBob() {
   const n = Object.keys(layers).length, has = h => !!layers[h], used = Object.values(layers).reduce((a, L) => a + L.fx.length, 0) + MASTER.fx.length;
@@ -2269,8 +2287,10 @@ function renderBob() {
   $('#sSave').disabled = !n;
 }
 $('#bobRough').onclick = () => {
-  for (const h of CH_ORDER) { const L = layers[h]; if (!L) continue; const R = ROUGH[h] || ROUGH.poyser; L.fx = asFx(R.fx); L.level = R.level; L.pan = R.pan; L.mute = L.solo = false; patchChannel(L); if (L.nodes) L.nodes.pan.pan.setTargetAtTime(L.pan, ac.currentTime, .02); }
-  MASTER.fx = asFx(ROUGH.master.fx); patchMaster(); applyGains(); renderConsole(); toast(`${ENG} patched in a rough mix. Every knob is yours to move.`);
+  const lv = roughLevels();
+  for (const h of CH_ORDER) { const L = layers[h]; if (!L) continue; const R = ROUGH[h] || ROUGH.other; L.fx = asFx(R.fx); if (lv[h] != null) L.level = +lv[h].toFixed(3); L.pan = R.pan; L.mute = L.solo = false; patchChannel(L); if (L.nodes) L.nodes.pan.pan.setTargetAtTime(L.pan, ac.currentTime, .02); }
+  MASTER.fx = asFx(ROUGH.master.fx); MASTER.level = ROUGH.master.level; patchMaster(); if (ac) masterGain.gain.setTargetAtTime(MASTER.level, ac.currentTime, .02);
+  applyGains(); renderConsole(); toast(`${ENG} balanced the faders and patched in a light rough mix. Every knob is yours to move.`);
 };
 $('#bobFlat').onclick = () => { for (const L of Object.values(layers)) { L.fx = []; patchChannel(L); } MASTER.fx = []; patchMaster(); renderConsole(); toast('Every patch pulled. Back to flat.'); };
 
