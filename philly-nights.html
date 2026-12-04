@@ -1109,13 +1109,13 @@ function initAudio() {
 function wakeAudio() { if (ac && ac.state !== 'running' && ac.state !== 'closed') { try { const p = ac.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {} } }
 for (const ev of ['pointerdown', 'pointerup', 'touchend', 'keydown', 'click']) addEventListener(ev, wakeAudio, true);
 addEventListener('pageshow', wakeAudio); addEventListener('focus', wakeAudio); document.addEventListener('visibilitychange', () => { if (!document.hidden) wakeAudio(); });
-const AW = { t: 0, last: -1, stall: 0, lastFix: -99, busy: false, buf: null };
+const AW = { t: 0, last: -1, stall: 0, mute: 0, down: 0, lastFix: -99, busy: false, buf: null };
 async function restartSound(auto) {
   if (!ac || AW.busy) return; AW.busy = true;
   try {
     const was = TR.playing, radio = !!RADIO.src || (RADIO.on && mode === 'drive' && !TR.playing && !$('#donuts').dataset.on), engOn = !!(eng && eng.on), old = ac;
     if (was) stopTransport(); stopRadio();
-    try { old.onstatechange = null; old.close(); } catch (e) {}
+    try { old.onstatechange = null; if (old.state !== 'closed') { const c = old.close(); if (c && c.catch) c.catch(() => {}); } } catch (e) {}
     ac = null; eng = null; siren = null; sfxLP = null; busNodes = []; for (const k of Object.keys(WARP)) delete WARP[k]; MUS.sent = -1;
     initAudio(); try { await ac.resume(); } catch (e) {}
     rebuildBus();
@@ -1123,16 +1123,29 @@ async function restartSound(auto) {
     if (preview) { const inp = ac.createGain(), g = ac.createGain(); inp.connect(g); g.connect(masterIn); preview.nodes = { inp, g }; preview.src = null; }
     applyGains();
     if (engOn) engine(true);
-    if (was) startTransport(); else if (radio && mode === 'drive') startRadio();
-    if (!auto) toast('Sound restarted.');
+    if (was) startTransport(); else if (radio && mode === 'drive') startRadio(RADIO.cur); // the same song, not the next one
+    toast(auto ? 'The sound dropped out. It has been brought back.' : 'Sound restarted.');
   } catch (e) { console.error(e); } finally { AW.busy = false; AW.last = -1; AW.stall = 0; }
 }
-// once a second: if the browser has put the audio to sleep, wake it. (It never restarts the engine by itself: that is the Restart sound control.)
+// Once a second. Asleep: wake it (and say so, because a phone will only wake it on a touch). Dead: rebuild it and put the music back.
+// Dead means one of: the context was closed under us; its clock has stopped while it claims to be running; the desk is putting out
+// something that is not a number; or the parts are all playing into the desk and nothing at all is coming out of it.
+function anPeak(an) { const b = AW.buf || (AW.buf = new Float32Array(256)); an.getFloatTimeDomainData(b); let pk = 0; for (let i = 0; i < b.length; i += 4) { const x = b[i]; if (x !== x || x === Infinity || x === -Infinity) return NaN; const a = x < 0 ? -x : x; if (a > pk) pk = a; } return pk; }
 function audioWatch(dt) {
   if (!ac || AW.busy) return; AW.t += dt; if (AW.t < 1) return; AW.t = 0;
   if (document.hidden) return;
-  if (ac.state !== 'running') { wakeAudio(); AW.last = -1; AW.stall = 0; return; }
+  const now = performance.now() / 1000, can = now - AW.lastFix > 15, fix = () => { AW.lastFix = now; AW.stall = AW.mute = AW.down = 0; restartSound(true); };
+  if (ac.state === 'closed') { if (can) fix(); return; }
+  if (ac.state !== 'running') { wakeAudio(); AW.last = -1; AW.stall = 0; AW.down = (AW.down || 0) + 1; if (AW.down === 2 && (TR.playing || RADIO.src)) toast('The sound is paused. Tap the screen to bring it back.'); return; }
+  AW.down = 0;
+  if (ac.currentTime === AW.last) { if (++AW.stall >= 3 && can) { fix(); return; } } else AW.stall = 0;
   AW.last = ac.currentTime;
+  if (!masterAn || !masterAn.getFloatTimeDomainData) return;
+  const out = anPeak(masterAn);
+  if (out !== out) { if (can) fix(); return; }
+  let feeding = false;
+  if (TR.playing && MASTER.level > .02) for (const L of Object.values(layers)) { if (!L.nodes || L.mute) continue; const pk = anPeak(L.nodes.an); if (pk !== pk) { patchChannel(L); continue; } if (pk > .01) feeding = true; } // one channel gone bad: re-patch just that channel
+  if (feeding && out === 0) { if (++AW.mute >= 3 && can) fix(); } else AW.mute = 0;
 }
 
 /* ---- time-stretch + pitch (runs in a worker) ---- */
@@ -1194,6 +1207,10 @@ function runJob(chs, p, T, seg) {
   return new Promise(res => { const id = ++jobSeq; jobs.set(id, res); worker.postMessage({ id, chs, p, T, seg }, chs.map(c => c.buffer)); });
 }
 
+// Decoded audio is big: a whole radio song is about 90 MB and a sixteen-bar loop about 15 MB. The caches used to hold ten songs and dozens of loops,
+// over a gigabyte after a long drive, and a browser that runs out of room for audio simply goes silent. What is on tape keeps its own buffer;
+// these only save re-doing work when you flip back to something you just heard.
+const CAP = PHONE ? { orig: 2, conf: 3, retune: 2, follow: 2, dilla: 2 } : { orig: 4, conf: 6, retune: 3, follow: 3, dilla: 4 };
 const ORIG = new Map(), CONF = new Map();
 function lru(map, key, val, max) { map.delete(key); map.set(key, val); while (map.size > max) map.delete(map.keys().next().value); }
 /* ---- reading a stem: find the 1, start the loop there, and make it exactly a whole number of bars ---- */
@@ -1241,12 +1258,13 @@ function alignLoop(buf, off, bpm) {
   return out;
 }
 async function loadOrig(s) {
-  if (ORIG.has(s.id)) { const b = ORIG.get(s.id); lru(ORIG, s.id, b, 10); return b; }
+  if (ORIG.has(s.id)) { const b = ORIG.get(s.id); lru(ORIG, s.id, b, CAP.orig); return b; }
   let buf = await decodeFile(s);
   // The stems are cut on the bar line and every loop of a song starts on the same 1. They play from the top of the file, exactly as cut:
   // guessing a downbeat per file and rotating to it pulled the drums, bass, keys and vocals of the same song apart.
   s.dur = buf.duration; s.bars = Math.max(1, Math.round(s.dur * s.bpm / 240));
-  lru(ORIG, s.id, buf, 10); return buf;
+  if (!s.full && s.house !== 'radio') lru(ORIG, s.id, buf, CAP.orig); // a radio song is never kept: the one that is playing is the only one in memory
+  return buf;
 }
 const SESSION = { root: null, bpm: null };
 function shiftFor(s) { return s.root == null || SESSION.root == null ? 0 : mod(SESSION.root - s.root + 6, 12) - 6; }
@@ -1258,12 +1276,12 @@ function plan(s, oct, tm) {
 async function conform(s, oct, tm) {
   const orig = await loadOrig(s), pl = plan(s, oct, tm);
   const key = `${s.id}|${pl.semis}|${pl.bpm}|${pl.bars}`;
-  if (CONF.has(key)) { const b = CONF.get(key); lru(CONF, key, b, 14); return b; }
+  if (CONF.has(key)) { const b = CONF.get(key); lru(CONF, key, b, CAP.conf); return b; }
   const chs = [0, 1].map(c => orig.getChannelData(Math.min(c, orig.numberOfChannels - 1)).slice());
   const out = await runJob(chs, Math.pow(2, pl.semis / 12), pl.T);
   const buf = new AudioBuffer({ length: pl.T, numberOfChannels: 2, sampleRate: 44100 });
   buf.copyToChannel(out[0], 0); buf.copyToChannel(out[1], 1);
-  lru(CONF, key, buf, 14); return buf;
+  lru(CONF, key, buf, CAP.conf); return buf;
 }
 
 /* =================== Pocket-synth style FX =================== */
@@ -1642,7 +1660,7 @@ async function relock(v) {
 const RETUNE = new Map();
 async function retune(base, bars, deltas, keyBase) {
   const key = keyBase + '|' + deltas.join(',');
-  if (RETUNE.has(key)) { const b = RETUNE.get(key); lru(RETUNE, key, b, 8); return b; }
+  if (RETUNE.has(key)) { const b = RETUNE.get(key); lru(RETUNE, key, b, CAP.retune); return b; }
   const L = deltas.length, barS = Math.round(base.length / bars), F = 96;
   const out = new AudioBuffer({ length: barS * L, numberOfChannels: 2, sampleRate: 44100 });
   const o0 = out.getChannelData(0), o1 = out.getChannelData(1), b0 = base.getChannelData(0), b1 = base.getChannelData(1);
@@ -1655,7 +1673,7 @@ async function retune(base, bars, deltas, keyBase) {
       o0[off + k] = seg[0][k] * g; o1[off + k] = seg[1][k] * g;
     }
   }
-  lru(RETUNE, key, out, 8); return out;
+  lru(RETUNE, key, out, CAP.retune); return out;
 }
 /* =================== house interiors =================== */
 let mode = 'title', curHouse = null;
@@ -2081,7 +2099,7 @@ async function followRender(v) {
     for (let k = 0; k < len; k++) { const g = Math.min(1, k / xf, (len - k) / xf), j = (a + k) % N; o0[j] += seg[0][k] * g; o1[j] += seg[1][k] * g; }
     if (job.p != null) { job.p = (i + 1) / P.blocks.length; const pb = document.getElementById('followProg'); if (pb) pb.style.setProperty('--v', job.p); }
   }
-  lru(FOLLOWOUT, key, out, 6); view(); return out;
+  lru(FOLLOWOUT, key, out, CAP.follow); view(); return out;
 }
 function followPanel(d) {
   const box = el('div', 'harm follow'); d.append(box);
@@ -5886,7 +5904,7 @@ function dillaTime(buf, bpm, key) {
       put(at, len - d, at + d);
     }
   }
-  if (DILLA_CACHE.size > 24) DILLA_CACHE.clear();
+  if (DILLA_CACHE.size >= CAP.dilla) DILLA_CACHE.clear();
   DILLA_CACHE.set(key, out); return out;
 }
 // Donuts, in a CD player on the dash
