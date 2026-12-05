@@ -4618,9 +4618,10 @@ function onRecord() {
   if (t[1] === 'secret') { RIDERBY.gold.g.visible = true; }
   $('#nitroBar').hidden = !UPG.nitro;
 }
+const FULL = { t: 0, len: 30, what: '' }; // a heavy lunch: seconds of it left
 function ridePower() {
-  const boost = car.boosting;
-  return { acc: RIDE.acc * (UPG.engine ? 1.2 : 1) * (boost ? 2.1 : 1) * (PWR.turbo > 0 ? 1.25 : 1), top: RIDE.top * (UPG.engine ? 1.12 : 1) * (boost ? 1.28 : 1) * (PWR.turbo > 0 ? 1.15 : 1) };
+  const boost = car.boosting, full = FULL.t > 0 ? .6 : 1;
+  return { acc: RIDE.acc * full * (UPG.engine ? 1.2 : 1) * (boost ? 2.1 : 1) * (PWR.turbo > 0 ? 1.25 : 1), top: RIDE.top * full * (UPG.engine ? 1.12 : 1) * (boost ? 1.28 : 1) * (PWR.turbo > 0 ? 1.15 : 1) };
 }
 
 /* =================== the garage: Y2K rides in the States, a hire car in London =================== */
@@ -5510,6 +5511,7 @@ function grant(type, quiet) {
   if (!quiet) { bigMsg(T.name, T.sub, T.color); addFunk(100, T.name, T.color); collectJingle(); }
 }
 function updatePowers(dt, t) {
+  if (FULL.t > 0) { FULL.t = Math.max(0, FULL.t - dt); if (!FULL.t) popup('FOOD COMA OVER · BACK UP TO SPEED', '#7ee07a'); }
   for (const k in PWR) if (PWR[k] > 0) { PWR[k] = Math.max(0, PWR[k] - dt); if (!PWR[k]) popup(`${PTYPES[k].name} OVER`, '#bbb'); }
   for (const p of POWERUPS) {
     if (p.wait > 0) { p.wait -= dt; if (p.wait <= 0) p.g.visible = true; continue; }
@@ -5743,7 +5745,7 @@ const SPOTS = [
   { kind: 'park', city: 'nyc', bx: -120, bz: 60, name: 'Village Park & Lock', sign: 'PARK', color: '#4ad7ff' },
   { kind: 'park', city: 'london', bx: -60, bz: 60, name: 'Soho Car Park', sign: 'CAR PARK', color: '#4ad7ff' },
   { kind: 'food', city: 'philly', bx: -60, bz: 60, name: 'Broad St Steaks', sign: 'STEAKS', color: '#ffb03a', menu: ['a cheesesteak, wit', 'a soft pretzel', 'a cherry water ice'] },
-  { kind: 'food', city: 'nyc', bx: 60, bz: 60, name: '8th Street Slice', sign: 'SLICE', color: '#ff5a4a', menu: ['a dollar slice', 'a bacon, egg and cheese', 'a chopped cheese'] },
+  { kind: 'food', city: 'nyc', bx: 60, bz: 60, name: '8th Street Slice', sign: 'SLICE', color: '#ff5a4a', menu: ['a slice of pizza', 'a bacon, egg and cheese', 'a chopped cheese'] },
   { kind: 'food', city: 'london', bx: -120, bz: -60, name: 'The Chippy', sign: 'CHIPPY', color: '#9dff6a', menu: ['fish and chips', 'a doner kebab', 'a chip butty'] },
 ];
 SPOTS.forEach(s => { const C = CITIES[s.city]; s.x = C.ox + s.bx; s.z = C.oz + s.bz; s.id = s.kind + ':' + s.city; s.ex = s.x; s.ez = s.z - 27; if (s.kind === 'park') { s.px = s.x; s.pz = s.z + 9; } else { s.px = s.x + 12; s.pz = s.z; } s.cd = 0; });
@@ -5798,8 +5800,11 @@ function drawSpotIcon(g, S, x, y, r) {
 }
 // rolling slowly past the window gets you fed
 function serveFood(S) {
-  const item = pick(S.menu); S.cd = 40; car.hp = 100; grant('fed', true); collectJingle();
-  bigMsg(S.name.toUpperCase(), `You got ${item}. Car patched up, and FUNK pays 25% more for a minute.`, S.color);
+  // the house special is the first thing on the menu and what you get two times in three: a cheesesteak, a slice of pizza, fish and chips.
+  // It is a lot of food. The car is slow off the line and short of its top speed until it wears off.
+  const heavy = Math.random() < .67, item = heavy ? S.menu[0] : pick(S.menu.slice(1)); S.cd = 40; car.hp = 100; grant('fed', true); collectJingle();
+  if (heavy) { FULL.t = FULL.len; FULL.what = item.replace(/^an? /, '').replace(/, wit$/, ''); setTimeout(() => popup('FOOD COMA · CAR SLOWED', S.color), 900); }
+  bigMsg(S.name.toUpperCase(), heavy ? `You got ${item}. Car patched up and FUNK pays 25% more for a minute, but that sits heavy: the car is slow for ${FULL.len} seconds.` : `You got ${item}. Car patched up, and FUNK pays 25% more for a minute.`, S.color);
   addFunk(150 + PASSENGERS.length * 75, PASSENGERS.length ? 'FED THE BAND' : 'DRIVE-THRU', S.color);
   if (PASSENGERS.length) toast(`${PASSENGERS.map(p => p.name).join(', ')} ${PASSENGERS.length > 1 ? 'eat' : 'eats'} too.`);
 }
