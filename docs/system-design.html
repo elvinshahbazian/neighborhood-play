@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Neighborhood · System Design</title>
+<style>
+:root{color-scheme:light}
+body{margin:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;color:#0f172a}
+header{max-width:1600px;margin:0 auto;padding:28px 32px 8px}
+h1{font-size:28px;margin:0 0 6px;letter-spacing:-.01em}
+p.lede{margin:0;color:#475569;font-size:15px;max-width:980px;line-height:1.5}
+.legend{display:flex;gap:22px;flex-wrap:wrap;margin:14px 0 0;font-size:13px;color:#334155}
+.legend span{display:inline-flex;align-items:center;gap:8px}
+.legend i{display:inline-block;width:28px;height:0;border-top:2px solid #475569}
+.legend i.rt{border-top:4px solid #ea580c}
+.legend i.o{border-top:2px dashed #64748b}
+main{max-width:1600px;margin:0 auto;padding:12px 32px 40px}
+.card{background:#fff;border-radius:16px;box-shadow:0 1px 2px rgba(15,23,42,.06),0 8px 24px rgba(15,23,42,.06);padding:8px;overflow:auto}
+svg{display:block;width:100%;min-width:1100px;height:auto}
+footer{max-width:1600px;margin:0 auto;padding:0 32px 32px;font-size:12px;color:#64748b}
+@media print{body{background:#fff}.card{box-shadow:none;padding:0}header,main,footer{padding-left:0;padding-right:0}@page{size:landscape;margin:10mm}}
+</style></head>
+<body>
+<header>
+<h1>Neighborhood: system design for online play at Apple Music scale</h1>
+<p class="lede">One TypeScript codebase on iPhone, iPad, Mac and web. A deterministic game core shared with the servers, audio rendered on the device, and a stateless regional backend behind a global edge. Sized for 100M registered users and up to 2M concurrent players.</p>
+<div class="legend"><span><i></i>request / data flow</span><span><i class="rt"></i>realtime connection</span><span><i class="o"></i>CDN origin pull</span></div>
+</header>
+<main><div class="card"><svg viewBox="0 0 1600 1330" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="t d">
+<title id="t">Neighborhood: system design for Apple Music-scale online play</title>
+<desc id="d">Layered architecture: clients, global edge, regional services and realtime servers, data stores, offline pipelines, planning targets, and how jam sessions sync.</desc>
+<defs>
+<marker id="h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#475569"/></marker>
+<marker id="hs" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#475569"/></marker>
+<marker id="hr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#ea580c"/></marker>
+<marker id="hsr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#ea580c"/></marker>
+</defs>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif}
+.band{font-size:13px;font-weight:800;letter-spacing:.09em}
+.bandsub{font-size:12px;fill:#64748b}
+.grp{font-size:12px;font-weight:700}
+.bt{font-weight:700;fill:#0f172a}
+.bb{fill:#334155}
+.a{fill:none;stroke:#475569;stroke-width:1.6}
+.rt{fill:none;stroke:#ea580c;stroke-width:3}
+.o{fill:none;stroke:#64748b;stroke-width:1.4;stroke-dasharray:6 4}
+.al{font-size:11px;fill:#475569;font-weight:600}
+.kh{font-size:13px;font-weight:800;letter-spacing:.09em;fill:#f8fafc}
+.ks{font-size:11px;fill:#94a3b8}
+.kv{font-size:17px;font-weight:800;fill:#fbbf24}
+.kd{font-size:11.5px;fill:#cbd5e1}
+.wh{font-size:14px;font-weight:800;fill:#be185d}
+.wb{font-size:11.5px;fill:#334155}
+</style>
+<rect width="1600" height="1330" fill="#ffffff"/>
+<rect x="40" y="20" width="1250" height="212" rx="14" fill="#eef4ff" stroke="#2563eb" stroke-opacity=".25"/>
+<text x="56" y="42" class="band" fill="#2563eb">CLIENTS</text>
+<text x="135.89999999999998" y="42" class="bandsub">one TypeScript codebase · three shells · offline-first</text>
+<rect x="56" y="46" width="214" height="56" rx="9" fill="#fff" stroke="#2563eb" stroke-opacity=".55"/>
+<rect x="56" y="46" width="5" height="56" rx="2" fill="#2563eb"/>
+<text x="70" y="66" class="bt" style="font-size:12.5px">iPhone · iPad</text>
+<text x="70" y="83.0" class="bb" style="font-size:10.5px">Native shell: Game Center,</text>
+<text x="70" y="97.0" class="bb" style="font-size:10.5px">Haptics, MusicKit, APNs</text>
+<rect x="56" y="107" width="214" height="56" rx="9" fill="#fff" stroke="#2563eb" stroke-opacity=".55"/>
+<rect x="56" y="107" width="5" height="56" rx="2" fill="#2563eb"/>
+<text x="70" y="127" class="bt" style="font-size:12.5px">Web (PWA)</text>
+<text x="70" y="144.0" class="bb" style="font-size:10.5px">Safari, Chrome, Edge · installable</text>
+<text x="70" y="158.0" class="bb" style="font-size:10.5px">· service worker</text>
+<rect x="56" y="168" width="214" height="56" rx="9" fill="#fff" stroke="#2563eb" stroke-opacity=".55"/>
+<rect x="56" y="168" width="5" height="56" rx="2" fill="#2563eb"/>
+<text x="70" y="188" class="bt" style="font-size:12.5px">Mac</text>
+<text x="70" y="205.0" class="bb" style="font-size:10.5px">same shell as iPad; keyboard +</text>
+<text x="70" y="219.0" class="bb" style="font-size:10.5px">gamepad</text>
+<rect x="288" y="46" width="186" height="174" rx="9" fill="#fff" stroke="#2563eb" stroke-opacity=".55"/>
+<rect x="288" y="46" width="5" height="174" rx="2" fill="#2563eb"/>
+<text x="302" y="66" class="bt" style="font-size:13.5px">Game Core · sim</text>
+<text x="302" y="83.0" class="bb" style="font-size:11.5px">Pure TS, fixed 60 Hz step,</text>
+<text x="302" y="98.0" class="bb" style="font-size:11.5px">seeded RNG. Physics,</text>
+<text x="302" y="113.0" class="bb" style="font-size:11.5px">traffic, cops, FUNK, 45s.</text>
+<text x="302" y="128.0" class="bb" style="font-size:11.5px">Same code runs on the</text>
+<text x="302" y="143.0" class="bb" style="font-size:11.5px">server.</text>
+<rect x="486" y="46" width="186" height="174" rx="9" fill="#fff" stroke="#2563eb" stroke-opacity=".55"/>
+<rect x="486" y="46" width="5" height="174" rx="2" fill="#2563eb"/>
+<text x="500" y="66" class="bt" style="font-size:13.5px">Renderer</text>
+<text x="500" y="83.0" class="bb" style="font-size:11.5px">Three.js, WebGPU with</text>
+<text x="500" y="98.0" class="bb" style="font-size:11.5px">WebGL2 fallback. City</text>
+<text x="500" y="113.0" class="bb" style="font-size:11.5px">chunks streamed by</text>
+<text x="500" y="128.0" class="bb" style="font-size:11.5px">distance, instancing, LOD,</text>
+<text x="500" y="143.0" class="bb" style="font-size:11.5px">KTX2.</text>
+<rect x="684" y="46" width="186" height="174" rx="9" fill="#fff" stroke="#2563eb" stroke-opacity=".55"/>
+<rect x="684" y="46" width="5" height="174" rx="2" fill="#2563eb"/>
+<text x="698" y="66" class="bt" style="font-size:13.5px">Audio Engine</text>
+<text x="698" y="83.0" class="bb" style="font-size:11.5px">AudioWorklet + WASM DSP:</text>
+<text x="698" y="98.0" class="bb" style="font-size:11.5px">stretch, pitch, chord</text>
+<text x="698" y="113.0" class="bb" style="font-size:11.5px">lock, harmony follow. FX</text>
+<text x="698" y="128.0" class="bb" style="font-size:11.5px">rack. Offline stem bounce.</text>
+<rect x="882" y="46" width="186" height="174" rx="9" fill="#fff" stroke="#2563eb" stroke-opacity=".55"/>
+<rect x="882" y="46" width="5" height="174" rx="2" fill="#2563eb"/>
+<text x="896" y="66" class="bt" style="font-size:13.5px">UI</text>
+<text x="896" y="83.0" class="bb" style="font-size:11.5px">React screens (garage,</text>
+<text x="896" y="98.0" class="bb" style="font-size:11.5px">house, studio, shelf,</text>
+<text x="896" y="113.0" class="bb" style="font-size:11.5px">map). HUD driven by</text>
+<text x="896" y="128.0" class="bb" style="font-size:11.5px">signals, never per-frame</text>
+<text x="896" y="143.0" class="bb" style="font-size:11.5px">renders.</text>
+<rect x="1080" y="46" width="186" height="174" rx="9" fill="#fff" stroke="#2563eb" stroke-opacity=".55"/>
+<rect x="1080" y="46" width="5" height="174" rx="2" fill="#2563eb"/>
+<text x="1094" y="66" class="bt" style="font-size:13.5px">Platform</text>
+<text x="1094" y="83.0" class="bb" style="font-size:11.5px">Zustand stores, typed</text>
+<text x="1094" y="98.0" class="bb" style="font-size:11.5px">event bus, IndexedDB +</text>
+<text x="1094" y="113.0" class="bb" style="font-size:11.5px">OPFS cache, sync queue,</text>
+<text x="1094" y="128.0" class="bb" style="font-size:11.5px">input: keys / touch / pad.</text>
+<rect x="40" y="262" width="1250" height="112" rx="14" fill="#ecf8f6" stroke="#0f766e" stroke-opacity=".25"/>
+<text x="56" y="284" class="band" fill="#0f766e">GLOBAL EDGE</text>
+<rect x="56" y="292" width="300" height="70" rx="9" fill="#fff" stroke="#0f766e" stroke-opacity=".55"/>
+<rect x="56" y="292" width="5" height="70" rx="2" fill="#0f766e"/>
+<text x="70" y="312" class="bt" style="font-size:13.5px">Global CDN</text>
+<text x="70" y="329.0" class="bb" style="font-size:11.5px">Bundle, textures, stems (AAC + Opus +</text>
+<text x="70" y="344.0" class="bb" style="font-size:11.5px">preview). Immutable, short-lived signed URLs.</text>
+<rect x="372" y="292" width="280" height="70" rx="9" fill="#fff" stroke="#0f766e" stroke-opacity=".55"/>
+<rect x="372" y="292" width="5" height="70" rx="2" fill="#0f766e"/>
+<text x="386" y="312" class="bt" style="font-size:13.5px">Anycast DNS · WAF · DDoS</text>
+<text x="386" y="329.0" class="bb" style="font-size:11.5px">Geo-routes each user to the nearest</text>
+<text x="386" y="344.0" class="bb" style="font-size:11.5px">healthy region.</text>
+<rect x="668" y="292" width="286" height="70" rx="9" fill="#fff" stroke="#0f766e" stroke-opacity=".55"/>
+<rect x="668" y="292" width="5" height="70" rx="2" fill="#0f766e"/>
+<text x="682" y="312" class="bt" style="font-size:13.5px">API Gateway</text>
+<text x="682" y="329.0" class="bb" style="font-size:11.5px">HTTPS/JSON · JWT auth · rate limits ·</text>
+<text x="682" y="344.0" class="bb" style="font-size:11.5px">versioned routes</text>
+<rect x="970" y="292" width="304" height="70" rx="9" fill="#fff" stroke="#0f766e" stroke-opacity=".55"/>
+<rect x="970" y="292" width="5" height="70" rx="2" fill="#0f766e"/>
+<text x="984" y="312" class="bt" style="font-size:13.5px">Realtime Gateway</text>
+<text x="984" y="329.0" class="bb" style="font-size:11.5px">WebTransport (WebSocket fallback) · sticky to</text>
+<text x="984" y="344.0" class="bb" style="font-size:11.5px">a session server</text>
+<rect x="40" y="410" width="1250" height="268" rx="14" fill="#f6f3ff" stroke="#7c3aed" stroke-opacity=".25"/>
+<text x="56" y="432" class="band" fill="#7c3aed">REGIONAL SERVICES</text>
+<text x="232.89999999999998" y="432" class="bandsub">active-active in several regions · each user pinned to a home region</text>
+<text x="58" y="456" class="grp" fill="#7c3aed">Stateless APIs · Kubernetes · autoscaled on CPU / QPS · TypeScript (Fastify)</text>
+<rect x="56" y="468" width="190" height="92" rx="9" fill="#fff" stroke="#7c3aed" stroke-opacity=".55"/>
+<rect x="56" y="468" width="5" height="92" rx="2" fill="#7c3aed"/>
+<text x="70" y="488" class="bt" style="font-size:13.5px">Identity</text>
+<text x="70" y="505.0" class="bb" style="font-size:11.5px">Sign in with Apple, guest →</text>
+<text x="70" y="520.0" class="bb" style="font-size:11.5px">account upgrade, delete /</text>
+<text x="70" y="535.0" class="bb" style="font-size:11.5px">export</text>
+<rect x="258" y="468" width="190" height="92" rx="9" fill="#fff" stroke="#7c3aed" stroke-opacity=".55"/>
+<rect x="258" y="468" width="5" height="92" rx="2" fill="#7c3aed"/>
+<text x="272" y="488" class="bt" style="font-size:13.5px">Profile &amp; Progress</text>
+<text x="272" y="505.0" class="bb" style="font-size:11.5px">Garage, paints, 45s,</text>
+<text x="272" y="520.0" class="bb" style="font-size:11.5px">upgrades, best FUNK,</text>
+<text x="272" y="535.0" class="bb" style="font-size:11.5px">settings</text>
+<rect x="460" y="468" width="190" height="92" rx="9" fill="#fff" stroke="#7c3aed" stroke-opacity=".55"/>
+<rect x="460" y="468" width="5" height="92" rx="2" fill="#7c3aed"/>
+<text x="474" y="488" class="bt" style="font-size:13.5px">Tape Service</text>
+<text x="474" y="505.0" class="bb" style="font-size:11.5px">Mix recipes (2–5 KB JSON):</text>
+<text x="474" y="520.0" class="bb" style="font-size:11.5px">save, version, autosave,</text>
+<text x="474" y="535.0" class="bb" style="font-size:11.5px">fork</text>
+<rect x="662" y="468" width="190" height="92" rx="9" fill="#fff" stroke="#7c3aed" stroke-opacity=".55"/>
+<rect x="662" y="468" width="5" height="92" rx="2" fill="#7c3aed"/>
+<text x="676" y="488" class="bt" style="font-size:13.5px">Catalog &amp; Rights</text>
+<text x="676" y="505.0" class="bb" style="font-size:11.5px">Stem manifest per edition /</text>
+<text x="676" y="520.0" class="bb" style="font-size:11.5px">territory, signed URLs,</text>
+<text x="676" y="535.0" class="bb" style="font-size:11.5px">usage reports</text>
+<rect x="56" y="568" width="190" height="92" rx="9" fill="#fff" stroke="#7c3aed" stroke-opacity=".55"/>
+<rect x="56" y="568" width="5" height="92" rx="2" fill="#7c3aed"/>
+<text x="70" y="588" class="bt" style="font-size:13.5px">Leaderboards</text>
+<text x="70" y="605.0" class="bb" style="font-size:11.5px">FUNK boards: weekly, city,</text>
+<text x="70" y="620.0" class="bb" style="font-size:11.5px">friends. Replay-validated.</text>
+<text x="70" y="635.0" class="bb" style="font-size:11.5px">Game Center.</text>
+<rect x="258" y="568" width="190" height="92" rx="9" fill="#fff" stroke="#7c3aed" stroke-opacity=".55"/>
+<rect x="258" y="568" width="5" height="92" rx="2" fill="#7c3aed"/>
+<text x="272" y="588" class="bt" style="font-size:13.5px">Social &amp; Feed</text>
+<text x="272" y="605.0" class="bb" style="font-size:11.5px">Publish, like and remix</text>
+<text x="272" y="620.0" class="bb" style="font-size:11.5px">tapes. Fan-out via the</text>
+<text x="272" y="635.0" class="bb" style="font-size:11.5px">event bus.</text>
+<rect x="460" y="568" width="190" height="92" rx="9" fill="#fff" stroke="#7c3aed" stroke-opacity=".55"/>
+<rect x="460" y="568" width="5" height="92" rx="2" fill="#7c3aed"/>
+<text x="474" y="588" class="bt" style="font-size:13.5px">City Data</text>
+<text x="474" y="605.0" class="bb" style="font-size:11.5px">Real clock + weather per</text>
+<text x="474" y="620.0" class="bb" style="font-size:11.5px">city, fetched server-side</text>
+<text x="474" y="635.0" class="bb" style="font-size:11.5px">every 10 min, cached at the</text>
+<text x="474" y="650.0" class="bb" style="font-size:11.5px">edge</text>
+<rect x="662" y="568" width="190" height="92" rx="9" fill="#fff" stroke="#7c3aed" stroke-opacity=".55"/>
+<rect x="662" y="568" width="5" height="92" rx="2" fill="#7c3aed"/>
+<text x="676" y="588" class="bt" style="font-size:13.5px">Notifications</text>
+<text x="676" y="605.0" class="bb" style="font-size:11.5px">APNs + web push: “Pudge put</text>
+<text x="676" y="620.0" class="bb" style="font-size:11.5px">drums on your tape”</text>
+<rect x="874" y="440" width="400" height="226" rx="10" fill="#fff6ef" stroke="#ea580c" stroke-opacity=".4" stroke-dasharray="5 4"/>
+<text x="890" y="460" class="grp" fill="#ea580c">Realtime · Agones fleet · runs the shared sim</text>
+<rect x="890" y="470" width="368" height="50" rx="9" fill="#fff" stroke="#ea580c" stroke-opacity=".55"/>
+<rect x="890" y="470" width="5" height="50" rx="2" fill="#ea580c"/>
+<text x="904" y="490" class="bt" style="font-size:13px">Matchmaker</text>
+<text x="904" y="507.0" class="bb" style="font-size:11px">Places players by region, friends and skill</text>
+<rect x="890" y="530" width="180" height="126" rx="9" fill="#fff" stroke="#ea580c" stroke-opacity=".55"/>
+<rect x="890" y="530" width="5" height="126" rx="2" fill="#ea580c"/>
+<text x="904" y="550" class="bt" style="font-size:13.5px">City Shards</text>
+<text x="904" y="567.0" class="bb" style="font-size:11.5px">Authoritative 20 Hz sim,</text>
+<text x="904" y="582.0" class="bb" style="font-size:11.5px">≤60 drivers each,</text>
+<text x="904" y="597.0" class="bb" style="font-size:11.5px">interest management ~300</text>
+<text x="904" y="612.0" class="bb" style="font-size:11.5px">m, client prediction</text>
+<rect x="1078" y="530" width="180" height="126" rx="9" fill="#fff" stroke="#ea580c" stroke-opacity=".55"/>
+<rect x="1078" y="530" width="5" height="126" rx="2" fill="#ea580c"/>
+<text x="1092" y="550" class="bt" style="font-size:13.5px">Studio Sessions</text>
+<text x="1092" y="567.0" class="bb" style="font-size:11.5px">2–6 players, one tape.</text>
+<text x="1092" y="582.0" class="bb" style="font-size:11.5px">Yjs mix state + the</text>
+<text x="1092" y="597.0" class="bb" style="font-size:11.5px">server-owned transport</text>
+<text x="1092" y="612.0" class="bb" style="font-size:11.5px">clock.</text>
+<rect x="40" y="714" width="1250" height="128" rx="14" fill="#fff9ec" stroke="#b45309" stroke-opacity=".25"/>
+<text x="56" y="736" class="band" fill="#b45309">DATA</text>
+<text x="106.8" y="736" class="bandsub">per region, replicated across regions</text>
+<rect x="56" y="742" width="192" height="90" rx="9" fill="#fff" stroke="#b45309" stroke-opacity=".55"/>
+<rect x="56" y="742" width="5" height="90" rx="2" fill="#b45309"/>
+<text x="70" y="762" class="bt" style="font-size:13.5px">Object Storage</text>
+<text x="70" y="779.0" class="bb" style="font-size:11px">Private masters + AAC / Opus</text>
+<text x="70" y="793.5" class="bb" style="font-size:11px">/ preview renditions (CDN</text>
+<text x="70" y="808.0" class="bb" style="font-size:11px">origin), share previews</text>
+<rect x="260" y="742" width="192" height="90" rx="9" fill="#fff" stroke="#b45309" stroke-opacity=".55"/>
+<rect x="260" y="742" width="5" height="90" rx="2" fill="#b45309"/>
+<text x="274" y="762" class="bt" style="font-size:13.5px">Primary KV store</text>
+<text x="274" y="779.0" class="bb" style="font-size:11px">DynamoDB / Spanner (or</text>
+<text x="274" y="793.5" class="bb" style="font-size:11px">Apple&#x27;s FoundationDB /</text>
+<text x="274" y="808.0" class="bb" style="font-size:11px">Cassandra). Profiles, tapes,</text>
+<text x="274" y="822.5" class="bb" style="font-size:11px">social graph.</text>
+<rect x="464" y="742" width="192" height="90" rx="9" fill="#fff" stroke="#b45309" stroke-opacity=".55"/>
+<rect x="464" y="742" width="5" height="90" rx="2" fill="#b45309"/>
+<text x="478" y="762" class="bt" style="font-size:13.5px">Search</text>
+<text x="478" y="779.0" class="bb" style="font-size:11px">OpenSearch: tapes, songs,</text>
+<text x="478" y="793.5" class="bb" style="font-size:11px">creators</text>
+<rect x="668" y="742" width="192" height="90" rx="9" fill="#fff" stroke="#b45309" stroke-opacity=".55"/>
+<rect x="668" y="742" width="5" height="90" rx="2" fill="#b45309"/>
+<text x="682" y="762" class="bt" style="font-size:13.5px">Event Bus · Kafka</text>
+<text x="682" y="779.0" class="bb" style="font-size:11px">Scores, saves, publishes,</text>
+<text x="682" y="793.5" class="bb" style="font-size:11px">telemetry. Feeds every</text>
+<text x="682" y="808.0" class="bb" style="font-size:11px">pipeline below.</text>
+<rect x="872" y="742" width="192" height="90" rx="9" fill="#fff" stroke="#b45309" stroke-opacity=".55"/>
+<rect x="872" y="742" width="5" height="90" rx="2" fill="#b45309"/>
+<text x="886" y="762" class="bt" style="font-size:13.5px">Redis / Valkey Cluster</text>
+<text x="886" y="779.0" class="bb" style="font-size:11px">Leaderboard sorted sets,</text>
+<text x="886" y="793.5" class="bb" style="font-size:11px">presence, sessions, rate</text>
+<text x="886" y="808.0" class="bb" style="font-size:11px">limits</text>
+<rect x="1076" y="742" width="192" height="90" rx="9" fill="#fff" stroke="#b45309" stroke-opacity=".55"/>
+<rect x="1076" y="742" width="5" height="90" rx="2" fill="#b45309"/>
+<text x="1090" y="762" class="bt" style="font-size:13.5px">Analytics Lake</text>
+<text x="1090" y="779.0" class="bb" style="font-size:11px">Iceberg + Spark / Trino:</text>
+<text x="1090" y="793.5" class="bb" style="font-size:11px">retention, stem usage for</text>
+<text x="1090" y="808.0" class="bb" style="font-size:11px">royalties</text>
+<rect x="40" y="878" width="1250" height="122" rx="14" fill="#effaf1" stroke="#15803d" stroke-opacity=".25"/>
+<text x="56" y="900" class="band" fill="#15803d">OFFLINE PIPELINES</text>
+<rect x="56" y="906" width="400" height="84" rx="9" fill="#fff" stroke="#15803d" stroke-opacity=".55"/>
+<rect x="56" y="906" width="5" height="84" rx="2" fill="#15803d"/>
+<text x="70" y="926" class="bt" style="font-size:13.5px">Stem Ingest</text>
+<text x="70" y="943.0" class="bb" style="font-size:11px">Label delivery → loudness normalise → BPM, key, downbeat, bars,</text>
+<text x="70" y="957.5" class="bb" style="font-size:11px">per-bar chroma, chords (once, not on every device) → AAC + Opus</text>
+<text x="70" y="972.0" class="bb" style="font-size:11px">→ watermark → publish manifest</text>
+<rect x="472" y="906" width="252" height="84" rx="9" fill="#fff" stroke="#15803d" stroke-opacity=".55"/>
+<rect x="472" y="906" width="5" height="84" rx="2" fill="#15803d"/>
+<text x="486" y="926" class="bt" style="font-size:13.5px">Preview Renders</text>
+<text x="486" y="943.0" class="bb" style="font-size:11.5px">Headless render of shared tapes → 30</text>
+<text x="486" y="958.0" class="bb" style="font-size:11.5px">s AAC for share cards</text>
+<rect x="740" y="906" width="252" height="84" rx="9" fill="#fff" stroke="#15803d" stroke-opacity=".55"/>
+<rect x="740" y="906" width="5" height="84" rx="2" fill="#15803d"/>
+<text x="754" y="926" class="bt" style="font-size:13.5px">Moderation</text>
+<text x="754" y="943.0" class="bb" style="font-size:11.5px">Tape names, profiles, and audio</text>
+<text x="754" y="958.0" class="bb" style="font-size:11.5px">fingerprint checks on user-uploaded</text>
+<text x="754" y="973.0" class="bb" style="font-size:11.5px">stems</text>
+<rect x="1008" y="906" width="266" height="84" rx="9" fill="#fff" stroke="#15803d" stroke-opacity=".55"/>
+<rect x="1008" y="906" width="5" height="84" rx="2" fill="#15803d"/>
+<text x="1022" y="926" class="bt" style="font-size:13.5px">Recs &amp; Insights</text>
+<text x="1022" y="943.0" class="bb" style="font-size:11.5px">“Jam with these stems”, matchmaking</text>
+<text x="1022" y="958.0" class="bb" style="font-size:11.5px">quality, A/B results</text>
+<path d="M200,232 L200,290" class="a" marker-end="url(#h)"/>
+<text x="208" y="256" class="al" text-anchor="start">stems, bundle (cached)</text>
+<path d="M810,232 L810,290" class="a" marker-end="url(#h)"/>
+<text x="818" y="256" class="al" text-anchor="start">HTTPS</text>
+<path d="M1120,236 L1120,288" class="rt" marker-end="url(#hr)" marker-start="url(#hsr)"/>
+<text x="1128" y="256" class="al" text-anchor="start">realtime: inputs, mix ops, clock</text>
+<path d="M810,362 L810,440" class="a" marker-end="url(#h)"/>
+<text x="818" y="404" class="al" text-anchor="start">REST / JSON</text>
+<path d="M1120,362 L1120,438" class="rt" marker-end="url(#hr)" marker-start="url(#hsr)"/>
+<text x="1128" y="404" class="al" text-anchor="start">session traffic</text>
+<path d="M350,666 L350,740" class="a" marker-end="url(#h)"/>
+<text x="358" y="700" class="al" text-anchor="start">reads / writes</text>
+<path d="M740,666 L740,740" class="a" marker-end="url(#h)"/>
+<text x="748" y="700" class="al" text-anchor="start">events</text>
+<path d="M1000,668 L1000,740" class="a" marker-end="url(#h)"/>
+<text x="1008" y="700" class="al" text-anchor="start">presence, scores</text>
+<path d="M400,904 L400,862 L150,862 L150,836" class="a" marker-end="url(#h)"/>
+<text x="165" y="875" class="al" text-anchor="start">writes stems + manifest</text>
+<path d="M780,834 L780,904" class="a" marker-end="url(#h)"/>
+<text x="788" y="874" class="al" text-anchor="start">consumes</text>
+<path d="M54,787 L30,787 L30,327 L54,327" class="o" marker-end="url(#h)"/>
+<text x="24" y="560" class="al" transform="rotate(-90 24 560)" text-anchor="middle">CDN origin: stems + manifest</text>
+<rect x="1312" y="20" width="268" height="396" rx="14" fill="#0f172a"/>
+<text x="1330" y="48" class="kh">PLANNING TARGETS</text>
+<text x="1330" y="66" class="ks">Apple Music–scale: est. 94–108M subscribers</text>
+<text x="1330" y="96" class="kv">100M</text>
+<text x="1330" y="111" class="kd">registered users</text>
+<text x="1330" y="131" class="kv">10M</text>
+<text x="1330" y="146" class="kd">daily active (10%)</text>
+<text x="1330" y="166" class="kv">600k → 2M</text>
+<text x="1330" y="181" class="kd">peak concurrent, steady → launch spike</text>
+<text x="1330" y="201" class="kv">~8k</text>
+<text x="1330" y="216" class="kd">city shards at 400k shared-world players</text>
+<text x="1330" y="236" class="kv">150–200 TB</text>
+<text x="1330" y="251" class="kd">CDN stem egress per day</text>
+<text x="1330" y="271" class="kv">~35k/s</text>
+<text x="1330" y="286" class="kd">progress + score writes at peak</text>
+<text x="1330" y="306" class="kv">≤10 TB</text>
+<text x="1330" y="321" class="kd">all saved tapes (2–5 KB each)</text>
+<text x="1330" y="341" class="kv">&lt;150 ms</text>
+<text x="1330" y="356" class="kd">API p99 in-region</text>
+<text x="1330" y="376" class="kv">&lt;80 ms</text>
+<text x="1330" y="391" class="kd">realtime RTT in-region</text>
+<rect x="1312" y="432" width="268" height="146" rx="9" fill="#fff" stroke="#334155" stroke-opacity=".55"/>
+<rect x="1312" y="432" width="5" height="146" rx="2" fill="#334155"/>
+<text x="1326" y="452" class="bt" style="font-size:13.5px">Observability</text>
+<text x="1326" y="469.0" class="bb" style="font-size:11.5px">OpenTelemetry traces, metrics, logs →</text>
+<text x="1326" y="484.0" class="bb" style="font-size:11.5px">Grafana. Client RUM: frame time, audio</text>
+<text x="1326" y="499.0" class="bb" style="font-size:11.5px">dropouts (the existing watchdog becomes</text>
+<text x="1326" y="514.0" class="bb" style="font-size:11.5px">telemetry), crash reports. SLOs with</text>
+<text x="1326" y="529.0" class="bb" style="font-size:11.5px">paging.</text>
+<rect x="1312" y="592" width="268" height="178" rx="9" fill="#fff" stroke="#334155" stroke-opacity=".55"/>
+<rect x="1312" y="592" width="5" height="178" rx="2" fill="#334155"/>
+<text x="1326" y="612" class="bt" style="font-size:13.5px">Security &amp; Compliance</text>
+<text x="1326" y="629.0" class="bb" style="font-size:11.5px">Sign in with Apple, no passwords. Short-</text>
+<text x="1326" y="644.0" class="bb" style="font-size:11.5px">lived signed stem URLs + watermarks.</text>
+<text x="1326" y="659.0" class="bb" style="font-size:11.5px">Per-user rate limits. Scores validated</text>
+<text x="1326" y="674.0" class="bb" style="font-size:11.5px">by deterministic replay. CSP, no</text>
+<text x="1326" y="689.0" class="bb" style="font-size:11.5px">untrusted innerHTML. GDPR / CCPA export</text>
+<text x="1326" y="704.0" class="bb" style="font-size:11.5px">+ delete. Age rating.</text>
+<rect x="1312" y="784" width="268" height="216" rx="9" fill="#fff" stroke="#334155" stroke-opacity=".55"/>
+<rect x="1312" y="784" width="5" height="216" rx="2" fill="#334155"/>
+<text x="1326" y="804" class="bt" style="font-size:13.5px">Delivery</text>
+<text x="1326" y="821.0" class="bb" style="font-size:11.5px">pnpm + Turborepo monorepo. CI: types,</text>
+<text x="1326" y="836.0" class="bb" style="font-size:11.5px">lint, Vitest, Playwright, golden-audio</text>
+<text x="1326" y="851.0" class="bb" style="font-size:11.5px">and determinism tests, bundle budgets.</text>
+<text x="1326" y="866.0" class="bb" style="font-size:11.5px">Terraform + Argo CD. Canary by region,</text>
+<text x="1326" y="881.0" class="bb" style="font-size:11.5px">feature flags. Content packs and</text>
+<text x="1326" y="896.0" class="bb" style="font-size:11.5px">editions ship without an app release.</text>
+<rect x="40" y="1036" width="1540" height="276" rx="14" fill="#fff0f6" stroke="#be185d" stroke-opacity=".25"/>
+<text x="56" y="1058" class="band" fill="#be185d">KEY IDEA · A JAM SESSION SYNCS THE RECIPE, NEVER THE AUDIO</text>
+<rect x="70" y="1066" width="236" height="52" rx="9" fill="#fff" stroke="#be185d" stroke-opacity=".55"/>
+<rect x="70" y="1066" width="5" height="52" rx="2" fill="#be185d"/>
+<text x="84" y="1086" class="bt" style="font-size:12.5px">Player A · Philly</text>
+<text x="84" y="1103.0" class="bb" style="font-size:11px">Puts keys on tape</text>
+<rect x="70" y="1156" width="236" height="52" rx="9" fill="#fff" stroke="#be185d" stroke-opacity=".55"/>
+<rect x="70" y="1156" width="5" height="52" rx="2" fill="#be185d"/>
+<text x="84" y="1176" class="bt" style="font-size:12.5px">Player B · New York</text>
+<text x="84" y="1193.0" class="bb" style="font-size:11px">Adds drums, rides the fader</text>
+<rect x="70" y="1246" width="236" height="52" rx="9" fill="#fff" stroke="#be185d" stroke-opacity=".55"/>
+<rect x="70" y="1246" width="5" height="52" rx="2" fill="#be185d"/>
+<text x="84" y="1266" class="bt" style="font-size:12.5px">Player C · London</text>
+<text x="84" y="1283.0" class="bb" style="font-size:11px">Patches an RE-201 on the bass</text>
+<rect x="560" y="1106" width="360" height="150" rx="9" fill="#fff" stroke="#ea580c" stroke-opacity=".55"/>
+<rect x="560" y="1106" width="5" height="150" rx="2" fill="#ea580c"/>
+<text x="574" y="1126" class="bt" style="font-size:14px">Studio Session Server</text>
+<text x="574" y="1143.0" class="bb" style="font-size:12px">Holds the Yjs tape document and owns the transport</text>
+<text x="574" y="1158.5" class="bb" style="font-size:12px">clock: “bar 1 starts at server time T”. Relays ops,</text>
+<text x="574" y="1174.0" class="bb" style="font-size:12px">snapshots to the Tape Service. Never touches audio.</text>
+<path d="M306,1092 L556,1128.5" class="rt" marker-end="url(#hr)" marker-start="url(#hsr)"/>
+<path d="M306,1182 L556,1160.0" class="rt" marker-end="url(#hr)" marker-start="url(#hsr)"/>
+<path d="M306,1272 L556,1191.5" class="rt" marker-end="url(#hr)" marker-start="url(#hsr)"/>
+<text x="340" y="1072" class="al">op: layer.drums.level = 0.8</text>
+<text x="340" y="1086" class="al">≈ 40 bytes</text>
+<text x="340" y="1288" class="al">clock ping every 2 s</text>
+<text x="340" y="1302" class="al">→ offset within ~2 ms</text>
+<rect x="960" y="1076" width="290" height="90" rx="9" fill="#fff" stroke="#2563eb" stroke-opacity=".55"/>
+<rect x="960" y="1076" width="5" height="90" rx="2" fill="#2563eb"/>
+<text x="974" y="1096" class="bt" style="font-size:13.5px">Every device renders locally</text>
+<text x="974" y="1113.0" class="bb" style="font-size:11.5px">Same stem IDs + same parameters + same</text>
+<text x="974" y="1128.0" class="bb" style="font-size:11.5px">clock → the same mix, bar-aligned on every</text>
+<text x="974" y="1143.0" class="bb" style="font-size:11.5px">device.</text>
+<rect x="960" y="1180" width="290" height="90" rx="9" fill="#fff" stroke="#0f766e" stroke-opacity=".55"/>
+<rect x="960" y="1180" width="5" height="90" rx="2" fill="#0f766e"/>
+<text x="974" y="1200" class="bt" style="font-size:13.5px">CDN-cached stems</text>
+<text x="974" y="1217.0" class="bb" style="font-size:11.5px">Each player downloads the stems once; a re-</text>
+<text x="974" y="1232.0" class="bb" style="font-size:11.5px">cut is cached on the device (OPFS).</text>
+<path d="M924,1150 L956,1124" class="a" marker-end="url(#h)"/>
+<path d="M924,1200 L956,1222" class="a" marker-end="url(#h)"/>
+<text x="1272" y="1084" class="wh">Why this scales</text>
+<text x="1272" y="1106" class="wb">~1 KB/s per player vs ~40+ KB/s</text>
+<text x="1272" y="1121" class="wb">to stream mixed audio</text>
+<text x="1272" y="1136" class="wb"></text>
+<text x="1272" y="1151" class="wb">No server-side mixing or DSP:</text>
+<text x="1272" y="1166" class="wb">session servers are cheap relays</text>
+<text x="1272" y="1181" class="wb"></text>
+<text x="1272" y="1196" class="wb">Latency-tolerant: only parameter</text>
+<text x="1272" y="1211" class="wb">changes travel, and they&#x27;re</text>
+<text x="1272" y="1226" class="wb">quantised to the next beat</text>
+<text x="1272" y="1241" class="wb"></text>
+<text x="1272" y="1256" class="wb">Today&#x27;s code already cues every</text>
+<text x="1272" y="1271" class="wb">loop from one tape clock (TR.t0):</text>
+<text x="1272" y="1286" class="wb">multiplayer makes that clock shared</text>
+</svg></div></main>
+<footer>Companion to REFACTOR.md. Capacity figures are design targets built on assumptions (10% DAU, 30-minute sessions, 20% of players in the shared world); Apple has not published an Apple Music subscriber count since 2019, so 100M is based on analyst estimates.</footer>
+</body></html>
